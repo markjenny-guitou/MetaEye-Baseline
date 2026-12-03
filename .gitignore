@@ -10,3 +10,5 @@ runs/
 .env.*
 *.pem
 *.key
+webapp/models.local.json
+.hallmark/

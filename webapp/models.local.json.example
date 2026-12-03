@@ -1,0 +1,5 @@
+[
+  {"id":"baseline","name":"ADCA + TransReID","run":"runs/regdb_trial1_seed1","stage":"训练模型"},
+  {"id":"rahsm","name":"RAHSM","run":"runs/rahsm_regdb_trial1_seed1","stage":"复现模型"},
+  {"id":"baseline-pipeline","name":"ADCA + TransReID","run":"runs/regdb_pipeline_check","stage":"短程流程验证"}
+]
