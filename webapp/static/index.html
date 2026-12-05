@@ -8,7 +8,11 @@
   <title>玄瞳 MetaEye | 跨模态行人检索工作台</title>
   <link rel="icon" href="/static/mark.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/app.css?v=0.3.2">
-  <script src="/static/app.js?v=0.3.2" defer></script>
+  <link rel="stylesheet" href="/static/team.css?v=0.4.1">
+  <link rel="stylesheet" href="/static/trajectory.css?v=0.5.0">
+  <script src="/static/team.js?v=0.4.1" defer></script>
+  <script src="/static/trajectory.js?v=0.5.0" defer></script>
+  <script src="/static/app.js?v=0.5.0" defer></script>
 </head>
 <body>
   <a class="skip" href="#workspace">跳到工作区</a>
@@ -18,13 +22,21 @@
       <nav aria-label="工作台导航">
         <a href="#search" data-nav="search" aria-current="page">检索工作台</a>
         <a href="#devices" data-nav="devices">设备接入</a>
+        <a href="#trajectory" data-nav="trajectory">轨迹回溯</a>
         <a href="#gallery" data-nav="gallery">行人图库</a>
         <a href="#diagnostics" data-nav="diagnostics">研究诊断</a>
         <a href="#records" data-nav="records">任务记录</a>
+        <a href="#training" data-nav="training" hidden>训练数据</a>
       </nav>
       <span class="local-tag" id="connection-status">连接本地服务</span>
+      <div id="team-tools" class="team-tools" hidden>
+        <button type="button" class="text-button" id="team-jump">团队留言</button>
+        <button type="button" class="text-button" id="edit-profile">个人资料</button>
+        <button type="button" class="text-button" id="team-logout">退出</button>
+      </div>
     </div>
   </header>
+  <div class="team-layout">
   <main class="shell" id="workspace" tabindex="-1">
     <noscript><p class="notice error">请启用 JavaScript 后使用工作台。此应用需要通过本地服务启动。</p></noscript>
     <div id="connection-error" class="notice error" hidden></div>
@@ -52,7 +64,7 @@
           <div class="result-context"><span>图库 <strong id="gallery-count">读取中</strong></span><span>查询方式 <strong id="query-type">公开样例</strong></span><span>结果类型 <strong>模型实际推理</strong></span></div>
           <div id="results-area" aria-live="polite"><div class="empty result-empty"><svg class="large-icon" aria-hidden="true"><use href="#i-search"/></svg><h3>等待第一次检索</h3><p>左侧选择图像和模型后开始检索。<br>这里将展示真实候选排序与测量耗时。</p><button class="text-button" id="empty-run">使用当前样例检索</button></div></div>
           <div id="review-panel" class="review-bar" hidden><div><strong>人工复核</strong><p id="review-state">点击候选图查看详情，并选择复核结论。</p></div><button class="button quiet" id="no-match">图库中未找到</button><a class="text-button" href="#records">查看任务记录</a></div>
-          <div class="sample-section"><div class="section-line"><h3>公开查询样例</h3><span class="muted">RegDB 第 1 组测试划分</span></div><div class="sample-strip" id="sample-strip" aria-label="公开查询样例"><p class="muted">正在加载样例…</p></div></div>
+          <div class="sample-section"><div class="section-line"><h3>公开查询样例</h3><span class="muted"><span id="sample-description">RegDB 第 1 组测试划分</span><a id="sample-credits" hidden></a><a id="sample-license" hidden> · CC BY 4.0</a></span></div><div class="sample-strip" id="sample-strip" aria-label="公开查询样例"><p class="muted">正在加载样例…</p></div></div>
         </div>
       </div>
       <div class="workflow"><span><b>01</b> 选取行人</span><span><b>02</b> 提取特征</span><span><b>03</b> 跨模态排序</span><span><b>04</b> 人工复核与导出</span></div>
@@ -97,6 +109,74 @@
       <div class="pagination"><button class="button quiet" id="gallery-prev" disabled>上一页</button><span id="gallery-pagination" class="num">读取中</span><button class="button quiet" id="gallery-next" disabled>下一页</button></div>
     </section>
 
+    <section id="page-trajectory" data-page="trajectory" aria-labelledby="trajectory-title" hidden>
+      <div class="page-heading"><div><h1 id="trajectory-title">多摄像头轨迹回溯</h1><p>用一张行人图检索已建库的录像片段，在平面图上核对经过的机位。</p></div></div>
+      <p class="notice" id="tr-banner" role="status">正在读取轨迹工作区…</p>
+      <div class="tr-workspace">
+        <form class="tr-card tr-controls" id="tr-search">
+          <h2>查询条件</h2>
+          <label for="tr-photo">行人全身图</label><input id="tr-photo" name="file" type="file" accept="image/*" required>
+          <label for="tr-modality">查询图模态</label><select id="tr-modality" name="modality"><option value="visible">可见光</option><option value="thermal">热红外</option></select>
+          <label for="tr-start">开始时间</label><input id="tr-start" type="datetime-local" step="1" required>
+          <label for="tr-end">结束时间</label><input id="tr-end" type="datetime-local" step="1" required>
+          <label for="tr-model">检索模型</label><select id="tr-model" name="model" required></select>
+          <details><summary>搜索范围与阈值</summary>
+            <label for="tr-scope">搜索范围</label><select id="tr-scope" name="scope"><option value="all">两种模态</option><option value="cross">仅另一种模态</option></select>
+            <label for="tr-threshold">最低相似度</label><input id="tr-threshold" name="threshold" type="number" value="0.55" min="0" max="1" step="0.01" required>
+          </details>
+          <button class="button primary wide" type="submit">生成候选轨迹</button>
+          <label for="tr-history">本账号最近查询</label><select id="tr-history"><option value="">选择历史任务</option></select>
+          <div class="tr-query-preview" id="tr-query-preview" hidden><img id="tr-query-image" alt="本次查询图"></div>
+        </form>
+        <div class="tr-card tr-map-card">
+          <div class="section-line"><h2>机位与路线</h2><span class="muted">虚线表示镜头间推测路段</span></div>
+          <div class="tr-map" id="tr-map">
+            <img id="tr-plan" alt="场地平面图" hidden>
+            <div id="tr-map-empty" class="tr-map-empty"><p>上传场地平面图后可标注摄像头。</p></div>
+            <canvas id="tr-lines" aria-hidden="true"></canvas>
+            <div id="tr-pins" class="tr-pins" aria-label="机位标记"></div>
+          </div>
+          <p id="tr-point-help" class="help" role="status">可在下方配置机位。点击地图可取点。</p>
+          <div id="tr-result" class="tr-results" aria-live="polite"><p class="muted">运行查询后显示候选机位、时间和证据图。</p></div>
+        </div>
+      </div>
+      <details class="tr-card tr-setup" id="tr-setup">
+        <summary>地图、摄像头与录像索引</summary>
+        <div class="tr-setup-grid">
+          <form id="tr-plan-form">
+            <h3>场地平面图</h3>
+            <label for="tr-plan-file">选择底图</label><input id="tr-plan-file" name="file" type="file" accept="image/*" required>
+            <button class="button quiet" type="submit">上传底图</button>
+          </form>
+          <form id="tr-camera-form">
+            <h3>登记机位</h3>
+            <label for="tr-camera-id">摄像头编号</label><input id="tr-camera-id" name="id" placeholder="CAM-A" pattern="[A-Za-z0-9_\-]{1,32}" required>
+            <label for="tr-camera-name">点位名称</label><input id="tr-camera-name" name="name" placeholder="一楼入口" maxlength="40" required>
+            <label for="tr-camera-mode">成像模态</label><select id="tr-camera-mode" name="modality"><option value="visible">可见光</option><option value="thermal">热红外</option></select>
+            <div class="tr-pair"><label>横向位置 %<input id="tr-x" type="number" min="0" max="100" step="0.01" required></label><label>纵向位置 %<input id="tr-y" type="number" min="0" max="100" step="0.01" required></label></div>
+            <button class="button quiet" type="submit">保存机位</button>
+          </form>
+          <form id="tr-link-form">
+            <h3>机位通行关系</h3>
+            <label for="tr-from">起点机位</label><select id="tr-from" name="source" required></select>
+            <label for="tr-to">终点机位</label><select id="tr-to" name="target" required></select>
+            <div class="tr-pair"><label>最短秒数<input name="min_seconds" type="number" min="0" max="3600" value="0" required></label><label>最长秒数<input name="max_seconds" type="number" min="1" max="3600" value="120" required></label></div>
+            <label class="tr-checkbox"><input name="bidirectional" type="checkbox" checked>双向通行</label>
+            <button class="button quiet" type="submit">保存关系</button>
+            <ul id="tr-links" class="tr-index-list"></ul>
+          </form>
+          <form id="tr-bundle-form">
+            <h3>导入录像索引</h3>
+            <p class="help">在采集电脑用本地脚本处理每路录像，再导入生成的 ZIP。</p>
+            <div class="tr-downloads"><a class="text-button" id="tr-download-model" hidden>ONNX</a><a class="text-button" id="tr-download-config" hidden>模型 JSON</a><a class="text-button" href="https://github.com/markjenny-guitou/MetaEye-Baseline/blob/main/docs/轨迹回溯.md" target="_blank" rel="noopener">本地建库说明</a></div>
+            <label for="tr-bundle-file">选择索引包</label><input id="tr-bundle-file" name="file" type="file" accept=".zip" required>
+            <button class="button quiet" type="submit">导入索引</button>
+            <ul id="tr-bundles" class="tr-index-list"></ul>
+          </form>
+        </div>
+      </details>
+    </section>
+
     <section id="page-diagnostics" data-page="diagnostics" aria-labelledby="diagnostics-title" hidden>
       <div class="page-heading"><div><h1 id="diagnostics-title">研究诊断</h1><p>读取已有离线日志，区分程序验证、流程短跑与正式性能实验。</p></div><button class="button quiet" id="refresh-diagnostics">刷新日志</button></div>
       <div id="diagnostics-content" aria-live="polite"><p class="muted">正在读取本地日志…</p></div>
@@ -106,10 +186,58 @@
       <div class="page-heading"><div><h1 id="records-title">检索任务记录</h1><p>保留真实查询、候选顺序、模型版本、耗时与人工复核结论。</p></div><div class="two-actions"><a class="button quiet" href="/api/export/json" download>导出 JSON</a><a class="button primary" href="/api/export/csv" download><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>导出 CSV</a></div></div>
       <div class="section-line record-summary"><h2>任务明细</h2><span id="record-count" class="muted">读取记录…</span></div>
       <div id="records-content" aria-live="polite"></div>
-      <p class="help section-note">记录存放于本机，关闭页面后仍保留。表格文件每行对应一个候选；结构化文件保留完整模型版本与图库签名。</p>
+      <p class="help section-note" id="record-policy">记录存放于本机，关闭页面后仍保留。表格文件每行对应一个候选；结构化文件保留完整模型版本与图库签名。</p>
     </section>
-    <footer><span>玄瞳 MetaEye <span class="muted">多模态行人检索关键技术研究</span></span><span>本地工作台 <span class="num">0.3</span><a href="/api/docs" target="_blank" rel="noopener">接口文档</a></span></footer>
+    <section id="page-training" data-page="training" aria-labelledby="training-title" hidden>
+      <div class="page-heading"><div><h1 id="training-title">我的训练数据</h1><p>上传或下载本账号的训练文件。</p></div></div>
+      <form class="training-upload" id="training-upload">
+        <div><label for="training-file">选择训练文件</label><input id="training-file" type="file" name="file" required></div>
+        <button class="button primary" type="submit">上传文件</button>
+      </form>
+      <p class="help" id="training-feedback" role="status"></p>
+      <div class="training-list" id="training-files" aria-live="polite"></div>
+    </section>
+    <footer><span>玄瞳 MetaEye <span class="muted">多模态行人检索关键技术研究</span></span><span id="workbench-footer">工作台 <span class="num">0.4</span><a href="/api/docs" target="_blank" rel="noopener">接口文档</a></span></footer>
   </main>
+  <aside id="team-panel" class="team-panel" aria-labelledby="team-title" tabindex="-1" hidden>
+    <header class="team-panel-heading"><h2 id="team-title">团队留言</h2><span class="team-connection" id="team-connection">正在连接</span></header>
+    <ul class="team-members" id="team-members" aria-label="团队成员"></ul>
+    <div class="team-history">
+      <button class="text-button" type="button" id="team-earlier" hidden>加载更早留言</button>
+      <div class="team-messages" id="team-messages" role="log" aria-label="团队留言记录">
+        <p class="muted" id="team-empty">正在加载留言…</p>
+      </div>
+    </div>
+    <form class="team-compose" id="team-compose">
+      <label for="team-message">给团队留言</label>
+      <textarea id="team-message" rows="2" maxlength="1500" required></textarea>
+      <button class="button primary" type="submit">发送</button>
+      <p id="team-feedback" class="help" role="status"></p>
+    </form>
+  </aside>
+  </div>
+  <dialog id="profile-dialog" class="profile-dialog" aria-labelledby="profile-title">
+    <form id="profile-form">
+      <div class="section-line"><h2 id="profile-title">个人资料</h2><button type="button" class="text-button" id="close-profile">关闭</button></div>
+      <div class="profile-preview" id="profile-preview"></div>
+      <label for="profile-account">登录账号</label><input id="profile-account" readonly>
+      <label for="profile-name">显示名称</label><input id="profile-name" name="name" required maxlength="24">
+      <label for="profile-avatar">更换头像</label><input id="profile-avatar" name="avatar" type="file" accept="image/*">
+      <p class="help" id="profile-feedback" role="status"></p>
+      <div class="profile-actions"><button type="button" class="button quiet" id="edit-password">修改密码</button><button class="button primary" type="submit">保存资料</button></div>
+    </form>
+  </dialog>
+  <dialog id="password-dialog" class="profile-dialog" aria-labelledby="password-title">
+    <form id="password-form">
+      <div class="section-line"><h2 id="password-title">修改密码</h2><button type="button" class="text-button" id="close-password">关闭</button></div>
+      <label for="current-password">当前密码</label><input id="current-password" type="password" autocomplete="current-password" required maxlength="128">
+      <label for="new-password">新密码</label><input id="new-password" type="password" autocomplete="new-password" required minlength="8" maxlength="128" aria-describedby="password-help">
+      <p class="help" id="password-help">至少 8 个字符，并与账号不同。</p>
+      <label for="confirm-password">确认新密码</label><input id="confirm-password" type="password" autocomplete="new-password" required minlength="8" maxlength="128">
+      <p class="help" id="password-feedback" role="status"></p>
+      <div class="profile-actions"><button type="submit" class="button primary" id="save-password">保存新密码</button></div>
+    </form>
+  </dialog>
   <dialog id="image-dialog" aria-labelledby="dialog-title"><div class="dialog-head"><h2 id="dialog-title">图像详情</h2><button class="icon-button" id="close-dialog" aria-label="关闭详情">×</button></div><div class="dialog-image"><img id="detail-image" src="/static/mark.svg" alt="选中行人图像"></div><div id="detail-meta" class="detail-meta"></div><div id="detail-actions" class="dialog-actions"></div></dialog>
   <div id="toast" role="status" hidden></div>
   <svg class="svg-definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs>

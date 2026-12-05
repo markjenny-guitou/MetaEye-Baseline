@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="登录玄瞳 MetaEye 团队研究工作台。">
+  <title>登录 · 玄瞳 MetaEye</title>
+  <link rel="icon" href="/static/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/login.css?v=0.4.2">
+  <script src="/static/login-art.js?v=0.4.2" defer></script>
+  <script src="/static/login.js?v=0.4.0" defer></script>
+</head>
+<body>
+  <div class="login-scene" aria-hidden="true"><canvas id="login-optics"></canvas></div>
+  <main class="login-shell" aria-labelledby="login-title">
+    <div class="login-brand">
+      <div class="login-symbol"><img src="/static/mark.svg" alt="" width="108" height="108"></div>
+      <div><h1 id="login-title">玄瞳 <strong>MetaEye</strong></h1><p>多模态行人检索研究工作台</p></div>
+    </div>
+    <section class="login-panel" aria-labelledby="member-login">
+      <h2 id="member-login">团队成员登录</h2>
+      <form id="login-form" method="post" action="/api/team/login">
+        <label for="login-account">账号</label>
+        <input id="login-account" name="username" autocomplete="username" autocapitalize="none" spellcheck="false"
+               maxlength="80" required aria-describedby="login-error">
+        <label for="login-password">密码</label>
+        <input id="login-password" name="password" type="password" autocomplete="current-password"
+               maxlength="128" required aria-describedby="login-error">
+        <p id="login-error" role="alert"></p>
+        <button type="submit" id="login-submit">进入工作台</button>
+      </form>
+      <noscript><p class="login-help">请启用 JavaScript 后登录。</p></noscript>
+    </section>
+  </main>
+</body>
+</html>

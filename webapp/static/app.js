@@ -42,6 +42,7 @@ async function api(path, options = {}) {
   catch { throw new Error('无法连接本地服务，请确认启动窗口仍在运行。'); }
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
+    if (response.status === 401 && payload.detail === '请先登录玄瞳。') location.replace('/login');
     const detail = typeof payload.detail === 'string' ? payload.detail : '请求参数不正确，请检查图像、模态和模型配置。';
     throw new Error(detail);
   }
@@ -53,7 +54,8 @@ function guarded(action) {
 }
 
 function route() {
-  const allowed = ['search', 'devices', 'gallery', 'diagnostics', 'records'];
+  const allowed = ['search', 'devices', 'trajectory', 'gallery', 'diagnostics', 'records'];
+  if (state.status?.team) allowed.push('training');
   const page = allowed.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'search';
   document.querySelectorAll('[data-page]').forEach((element) => { element.hidden = element.dataset.page !== page; });
   document.querySelectorAll('[data-nav]').forEach((element) => {
@@ -64,6 +66,8 @@ function route() {
   if (page === 'gallery') loadGallery();
   if (page === 'records') loadRecords();
   if (page === 'diagnostics') loadDiagnostics();
+  if (page === 'training') window.MetaEyeTeam.loadTraining();
+  if (page === 'trajectory') window.MetaEyeTrajectory.open();
   document.title = `玄瞳 MetaEye | ${document.querySelector(`[data-nav="${page}"]`).textContent}`;
 }
 
@@ -73,6 +77,28 @@ function modelOption(model) {
 
 async function loadStatus() {
   state.status = await api('/api/status');
+  const gallery = state.status.public_gallery;
+  for (const id of ['search-gallery', 'gallery-source']) {
+    $(id).querySelector('option[value="regdb"]').textContent = gallery.name;
+  }
+  $('sample-description').textContent = gallery.description || '';
+  $('sample-description').hidden = Boolean(gallery.url);
+  if (gallery.url) {
+    $('sample-credits').href = gallery.url;
+    $('sample-credits').textContent = gallery.description;
+    $('sample-credits').hidden = false;
+    $('sample-license').href = gallery.license;
+    $('sample-license').hidden = !gallery.license;
+  }
+  $('sample-description').textContent = gallery.description;
+  $('sample-description').hidden = Boolean(gallery.source_url);
+  $('sample-credits').hidden = !gallery.source_url;
+  $('sample-license').hidden = !gallery.license_url;
+  if (gallery.source_url) {
+    $('sample-credits').href = gallery.source_url;
+    $('sample-credits').textContent = gallery.description;
+  }
+  if (gallery.license_url) $('sample-license').href = gallery.license_url;
   const params = new URLSearchParams(location.search);
   const previous = params.get('model') || $('search-model').value;
   const ready = state.status.models.filter((model) => model.ready);
@@ -80,7 +106,7 @@ async function loadStatus() {
   $('search-model').value = ready.some((item) => item.id === previous) ? previous : state.status.default_model || '';
   $('compare-model').innerHTML = '<option value="">不启用对照</option>' + state.status.models.map(modelOption).join('');
   if (ready.some((item) => item.id === params.get('compare'))) $('compare-model').value = params.get('compare');
-  $('connection-status').textContent = '本地服务已连接';
+  $('connection-status').textContent = state.status.mode === 'public' ? '云端演示已连接' : '本地服务已连接';
   $('connection-error').hidden = true;
   modelNotice();
   updateContext();
@@ -124,7 +150,7 @@ async function setQuery(item, reset = true) {
   $('query-image').src = item.url;
   $('query-image').hidden = false;
   $('query-empty').hidden = true;
-  $('query-source').textContent = item.source === 'regdb' ? 'RegDB 公开测试样例' : item.camera || '本地上传';
+  $('query-source').textContent = item.camera || '本地上传';
   $('query-source').hidden = false;
   $('query-label').textContent = item.label;
   $('query-detail').disabled = false;
@@ -255,12 +281,28 @@ async function loadGallery() {
 function formatTime(value) { return new Date(value).toLocaleString('zh-CN', {hour12: false}); }
 function percent(value) { return Number.isFinite(value) ? `${(value * 100).toFixed(2)}%` : '—'; }
 
+function recordRow(record) {
+  const failed = record.status === 'failed';
+  const kind = (record.type || (record.query.source === 'regdb' ? 'test' : 'query')) === 'test' ? '测试' : '查询';
+  const reviewLabel = record.review.decision === 'candidate' ? '已标记候选' :
+    record.review.decision === 'no_match' ? '未找到' : '待复核';
+  const stateLabel = failed ? `<span class="record-error">${esc(record.error)}</span>` : esc(reviewLabel);
+  const loadButton = failed ? '—' : `<button class="text-button" type="button" data-record="${esc(record.id)}">载入任务</button>`;
+  const gallery = record.gallery === 'regdb' ? state.status?.public_gallery?.name || '公开图库' : '个人图库';
+  const models = record.outputs.map((output) => esc(output.model_name)).join(' + ') || esc(record.model_ids.join(' + '));
+  return `<tr><td><div class="record-query"><img src="${esc(record.query.url)}" alt="查询缩略图">
+    <div><span class="num">${kind} ${esc(record.id)}</span><small>${esc(record.query.label)}</small></div></div></td>
+    <td class="num">${esc(formatTime(record.created_at))}</td>
+    <td>${names[record.query.modality]} → ${names[record.target_modality]}</td>
+    <td>${esc(gallery)} / ${models}</td><td>${stateLabel}</td><td>${loadButton}</td></tr>`;
+}
+
 async function loadRecords() {
   $('records-content').innerHTML = '<p class="muted">正在读取本机记录…</p>';
   try {
-    const {items} = await api('/api/records');
-    $('record-count').textContent = `${items.length} 项真实检索任务`;
-    $('records-content').innerHTML = items.length ? `<div class="table-wrap"><table><thead><tr><th scope="col">任务与查询</th><th scope="col">时间</th><th scope="col">检索方向</th><th scope="col">图库与模型</th><th scope="col">人工复核</th><th scope="col">操作</th></tr></thead><tbody>${items.map((record) => `<tr><td><div class="record-query"><img src="${record.query.url}" alt="查询缩略图"><div><span class="num">${record.id}</span><small>${esc(record.query.label)}</small></div></div></td><td class="num">${esc(formatTime(record.created_at))}</td><td>${names[record.query.modality]} → ${names[record.target_modality]}</td><td>${record.gallery === 'regdb' ? 'RegDB' : '本地图库'} / ${record.outputs.map((output) => esc(output.model_name)).join(' + ')}</td><td><span class="tag ${record.review.decision === 'candidate' ? 'warn' : ''}">${record.review.decision === 'candidate' ? '已标记候选' : record.review.decision === 'no_match' ? '未找到' : '待复核'}</span></td><td><button class="text-button" data-record="${record.id}">载入任务</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty result-empty"><svg class="large-icon" aria-hidden="true"><use href="#i-search"/></svg><h3>还没有检索任务</h3><p>完成一次真实模型检索后，查询和候选会自动保存。</p><a class="button quiet" href="#search">前往检索工作台</a></div>';
+    const {items, limit} = await api('/api/records');
+    $('record-count').textContent = limit ? `${items.length} / ${limit} 条任务记录` : `${items.length} 项真实检索任务`;
+    $('records-content').innerHTML = items.length ? `<div class="table-wrap"><table><thead><tr><th scope="col">任务与查询</th><th scope="col">时间</th><th scope="col">检索方向</th><th scope="col">图库与模型</th><th scope="col">人工复核</th><th scope="col">操作</th></tr></thead><tbody>${items.map(recordRow).join('')}</tbody></table></div>` : '<div class="empty result-empty"><svg class="large-icon" aria-hidden="true"><use href="#i-search"/></svg><h3>还没有检索任务</h3><p>完成一次真实模型检索后，查询和候选会自动保存。</p><a class="button quiet" href="#search">前往检索工作台</a></div>';
     $('records-content').querySelectorAll('[data-record]').forEach((button) => button.addEventListener('click', guarded(async () => {
       const record = items.find((item) => item.id === button.dataset.record);
       if (state.busy) throw new Error('请等待当前检索完成。');
@@ -629,7 +671,12 @@ async function init() {
   restoreFilters();
   route();
   try {
-    await loadStatus(); await loadSamples(!savedImage);
+    await loadStatus();
+    if (state.status.team) {
+      await window.MetaEyeTeam.start();
+      if (location.hash === '#training') route();
+    }
+    await loadSamples(!savedImage);
     if (savedImage) { try { await setQuery(await api(`/api/images/${encodeURIComponent(savedImage)}`)); } catch { await loadSamples(true); } }
   }
   catch (error) { $('connection-status').textContent = '本地服务未连接'; $('connection-error').textContent = `${error.message} 请通过“启动玄瞳网页.cmd”启动后刷新页面。`; $('connection-error').hidden = false; $('model-notice').textContent = '等待本地服务连接。'; $('sample-strip').innerHTML = '<p class="muted">样例暂时无法读取。</p>'; }

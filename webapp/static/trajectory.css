@@ -1,0 +1,39 @@
+/* Hallmark · theme: inherited MetaEye · genre: modern-minimal · shape: app screen · signature: evidence-linked floor plan */
+/* Critique: the map and its camera evidence remain the primary surface across layouts. */
+.tr-workspace { display: grid; grid-template-columns: minmax(210px, 250px) minmax(0, 1fr); gap: var(--space-md); align-items: start; }
+.tr-card { min-width: 0; background: var(--color-paper-2); border: 1px solid var(--color-rule); border-radius: var(--radius-card); padding: var(--space-md); }
+.tr-controls button[type="submit"], .tr-setup button[type="submit"], .tr-controls details { margin-block-start: var(--space-md); }
+.tr-controls select, .tr-controls input:not([type="file"]), .tr-setup select,
+.tr-setup input:not([type="file"]):not([type="checkbox"]) { width: 100%; min-width: 0; }
+.tr-card input[type="file"] { display: block; width: 100%; min-height: 36px; }
+.tr-card input::file-selector-button { background: var(--color-paper-3); color: var(--color-ink); border: 1px solid var(--color-rule-2); border-radius: var(--radius-pill); min-height: 34px; margin-inline-end: var(--space-xs); }
+.tr-card .section-line > .muted { font-size: var(--text-xs); }
+.tr-map { position: relative; isolation: isolate; background: var(--color-paper-3); min-width: 0; aspect-ratio: 16 / 10; border: 1px solid var(--color-rule); border-radius: var(--radius-pill); }
+.tr-map > img, .tr-map > canvas, .tr-pins { position: absolute; inset: 0; width: 100%; height: 100%; }
+.tr-map img { object-fit: fill; border-radius: inherit; }
+.tr-map canvas, .tr-pins, .tr-map-empty { pointer-events: none; }
+.tr-map-empty { position: absolute; inset: 0; display: grid; place-content: center; padding: var(--space-md); text-align: center; color: var(--color-muted); }
+.tr-map:has(> img:not([hidden])) { cursor: crosshair; }
+.tr-pin { position: absolute; translate: -50% -50%; min-width: 34px; min-height: 34px; padding: var(--space-2xs) var(--space-xs); color: var(--color-accent-ink); background: var(--color-accent); border: 2px solid var(--color-paper-3); border-radius: var(--radius-pill); font-size: var(--text-xs); pointer-events: auto; }
+.tr-pin[data-modality="thermal"] { background: var(--color-cool); color: var(--color-paper-3); }
+.tr-pin[aria-pressed="true"] { outline: 2px solid var(--color-ink); outline-offset: 2px; }
+.tr-map-card > .help, .tr-results { margin-block-start: var(--space-sm); }
+.tr-timeline { margin: var(--space-sm) 0; padding-inline-start: var(--space-md); font-size: var(--text-sm); }
+.tr-evidence { display: grid; grid-template-columns: 86px minmax(0,1fr); align-items: start; gap: var(--space-md); padding-block: var(--space-sm); }
+.tr-evidence img, .tr-query-preview img { height: 118px; max-width: 100%; object-fit: contain; background: var(--color-paper-3); border-radius: var(--radius-pill); }
+.tr-query-preview { margin-block-start: var(--space-sm); }
+.tr-review { display: flex; flex-wrap: wrap; gap: var(--space-sm); margin-block: var(--space-xs); }
+.tr-results details { margin-block-start: var(--space-md); }
+.tr-candidates { display: grid; gap: var(--space-2xs); }
+.tr-candidates button { text-align: start; }
+.tr-setup { margin-block-start: var(--space-md); }
+.tr-setup > summary { cursor: pointer; color: var(--color-ink); font-weight: 600; }
+.tr-setup-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: var(--space-md); margin-block-start: var(--space-md); }
+.tr-setup-grid form { min-width: 0; padding-block-start: var(--space-md); border-top: 1px solid var(--color-rule); }
+.tr-pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: var(--space-xs); }
+.tr-setup label.tr-checkbox { display: flex; align-items: center; gap: var(--space-xs); }
+.tr-downloads { display: flex; flex-wrap: wrap; gap: var(--space-sm); }
+.tr-index-list { list-style: none; padding: 0; font-size: var(--text-xs); color: var(--color-muted); max-height: 8rem; overflow: auto; }
+.tr-index-list li { padding-block: var(--space-2xs); border-bottom: 1px solid var(--color-rule); overflow-wrap: anywhere; }
+@media (max-width: 760px) { .tr-workspace, .tr-setup-grid { grid-template-columns: minmax(0,1fr); } }
+@media (max-width: 900px) { .topbar nav { min-width: 0; flex-wrap: wrap; justify-content: flex-start; column-gap: var(--space-md); } }
