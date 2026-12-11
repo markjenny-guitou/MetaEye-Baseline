@@ -7,12 +7,13 @@
   <meta name="description" content="玄瞳 MetaEye 本地多模态行人检索工作台，支持公开样例检索、摄像头截图、人工复核与记录导出。">
   <title>玄瞳 MetaEye | 跨模态行人检索工作台</title>
   <link rel="icon" href="/static/mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/app.css?v=0.3.2">
+  <link rel="stylesheet" href="/static/app.css?v=0.5.1">
   <link rel="stylesheet" href="/static/team.css?v=0.4.1">
   <link rel="stylesheet" href="/static/trajectory.css?v=0.5.0">
   <script src="/static/team.js?v=0.4.1" defer></script>
   <script src="/static/trajectory.js?v=0.5.0" defer></script>
-  <script src="/static/app.js?v=0.5.0" defer></script>
+  <script src="/static/camera-gallery.js?v=0.5.1" defer></script>
+  <script src="/static/app.js?v=0.5.1" defer></script>
 </head>
 <body>
   <a class="skip" href="#workspace">跳到工作区</a>
@@ -53,7 +54,11 @@
           <div class="two-actions"><button id="upload-query" class="button quiet"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>上传图片</button><button id="choose-sample" class="button quiet">更换样例</button></div>
           <input id="query-file" type="file" accept="image/png,image/jpeg,image/bmp,image/webp" hidden>
           <div class="rule"></div>
-          <label for="search-gallery">目标图库</label><select id="search-gallery"><option value="regdb">RegDB 公开测试图库</option><option value="local">本地采集图库</option></select>
+          <label for="search-gallery">目标图库</label><select id="search-gallery"><option value="regdb">RegDB 公开测试图库</option><option value="local">本地手动图库</option></select>
+          <div id="local-gallery-links" hidden>
+            <p id="local-gallery-target" class="help"></p>
+            <div class="gallery-links"><a class="text-button" data-browse="local" href="?gsource=local&amp;gmod=visible#gallery">浏览手动图库</a><a class="text-button" data-browse="camera" href="?gsource=camera#gallery">查看摄像头录像图库</a></div>
+          </div>
           <label for="search-model">检索模型</label><select id="search-model"><option>读取模型配置…</option></select>
           <details class="compare-control"><summary>同图同库模型对照</summary><label for="compare-model">第二个模型</label><select id="compare-model"><option value="">不启用对照</option></select><p class="help">两个模型分别提取特征，使用相同查询与图库。</p></details>
           <button id="run-search" class="button primary wide" disabled><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span>开始检索</span></button>
@@ -103,8 +108,25 @@
     </section>
 
     <section id="page-gallery" data-page="gallery" aria-labelledby="gallery-title" hidden>
-      <div class="page-heading"><div><h1 id="gallery-title">行人图库</h1><p>浏览公开测试样例与本地采集图像，选择任意样本作为查询。</p></div><button class="button primary" id="gallery-upload"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>添加本地行人图</button><input id="gallery-file" type="file" accept="image/png,image/jpeg,image/bmp,image/webp" hidden></div>
-      <div class="filter-bar"><label>图像来源<select id="gallery-source"><option value="regdb">RegDB 公开测试图库</option><option value="local">本地采集图库</option></select></label><label>图像模态<select id="gallery-modality"><option value="thermal">红外</option><option value="visible">可见光</option></select></label><label class="filter-search">搜索名称<input type="search" id="gallery-filter" placeholder="输入图像名称"></label><span class="muted" id="gallery-summary">读取图库…</span></div>
+      <div class="page-heading"><div><h1 id="gallery-title">行人图库</h1><p>查看摄像头录像中的行人代表图、手动保存的行人图片与公开样例。</p></div><button class="button primary" id="gallery-upload"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>添加本地行人图</button><input id="gallery-file" type="file" accept="image/png,image/jpeg,image/bmp,image/webp" hidden></div>
+      <section class="camera-gallery-overview" aria-labelledby="camera-gallery-title">
+        <div class="section-line"><h2 id="camera-gallery-title">摄像头录像图库</h2><button class="text-button" type="button" id="gallery-refresh">刷新</button></div>
+        <dl class="camera-gallery-stats">
+          <div><dt>已建库录像段</dt><dd id="camera-recordings">—</dd></div>
+          <div><dt>累计行人代表图</dt><dd id="camera-tracklets">—</dd></div>
+          <div><dt>最近代表图拍摄时间</dt><dd id="camera-latest">—</dd></div>
+        </dl>
+        <p id="camera-gallery-status" class="help" role="status">正在读取摄像头图库…</p>
+        <p id="camera-gallery-queue" class="help"></p>
+        <div class="gallery-links"><a class="text-button" id="browse-camera-gallery" data-browse="camera" href="?gsource=camera#gallery">查看摄像头代表图</a><a class="text-button" data-browse="local" href="?gsource=local&amp;gmod=visible#gallery">浏览手动图库</a><a class="text-button" href="#trajectory">按时间检索录像</a></div>
+      </section>
+      <div class="filter-bar">
+        <label>图像来源<select id="gallery-source"><option value="camera">摄像头录像图库</option><option value="local">本地手动图库</option><option value="regdb">RegDB 公开测试图库</option></select></label>
+        <label id="still-gallery-mode">图像模态<select id="gallery-modality"><option value="thermal">红外</option><option value="visible">可见光</option></select></label>
+        <label id="camera-gallery-mode" hidden>图像模态<select id="camera-gallery-modality"><option value="all">全部模态</option><option value="visible">可见光</option><option value="thermal">红外</option></select></label>
+        <label class="filter-search" id="gallery-name-search">搜索名称<input type="search" id="gallery-filter" placeholder="输入图像名称"></label>
+        <span class="muted" id="gallery-summary">读取图库…</span>
+      </div>
       <div id="gallery-grid" class="gallery-grid" aria-live="polite"></div>
       <div class="pagination"><button class="button quiet" id="gallery-prev" disabled>上一页</button><span id="gallery-pagination" class="num">读取中</span><button class="button quiet" id="gallery-next" disabled>下一页</button></div>
     </section>

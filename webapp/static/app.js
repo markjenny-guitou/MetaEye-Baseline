@@ -14,6 +14,7 @@ function saveFilters() {
   const values = {qmod: $('query-modality').value, gallery: $('search-gallery').value,
     model: $('search-model').value, compare: $('compare-model').value,
     gsource: $('gallery-source').value, gmod: $('gallery-modality').value,
+    gcammod: $('camera-gallery-modality').value === 'all' ? '' : $('camera-gallery-modality').value,
     gpage: state.galleryPage, filter: $('gallery-filter').value, image: state.query?.id || ''};
   Object.entries(values).forEach(([key, value]) => value ? url.searchParams.set(key, value) : url.searchParams.delete(key));
   history.replaceState(null, '', url);
@@ -21,7 +22,7 @@ function saveFilters() {
 
 function restoreFilters() {
   const params = new URLSearchParams(location.search);
-  [['qmod', 'query-modality'], ['gallery', 'search-gallery'], ['gsource', 'gallery-source'], ['gmod', 'gallery-modality']].forEach(([key, id]) => {
+  [['qmod', 'query-modality'], ['gallery', 'search-gallery'], ['gsource', 'gallery-source'], ['gmod', 'gallery-modality'], ['gcammod', 'camera-gallery-modality']].forEach(([key, id]) => {
     const value = params.get(key);
     if ([...$(id).options].some((option) => option.value === value)) $(id).value = value;
   });
@@ -135,6 +136,11 @@ function updateContext() {
   $('query-modality-tag').textContent = names[modality];
   $('gallery-count').textContent = state.status ? `${names[target]} / ${state.status.counts[source][target].toLocaleString()} 张` : '—';
   $('query-type').textContent = state.query ? (state.query.source === 'regdb' ? '公开样例' : state.query.camera === '本地上传' ? '本地上传' : '设备截图 / 本地场景') : '未选择';
+  $('local-gallery-links').hidden = source !== 'local';
+  if (source === 'local' && state.status) {
+    const counts = state.status.counts.local;
+    $('local-gallery-target').textContent = `手动图库有可见光 ${counts.visible} 张、红外 ${counts.thermal} 张。本次只检索${names[target]}图像。`;
+  }
 }
 
 function clearResults() {
@@ -263,8 +269,22 @@ async function refreshCounts() {
 async function loadGallery() {
   saveFilters();
   const version = ++state.galleryRequest;
-  const params = new URLSearchParams({source: $('gallery-source').value, modality: $('gallery-modality').value, page: state.galleryPage, q: $('gallery-filter').value, size: 20});
+  const source = $('gallery-source').value;
+  const camera = source === 'camera';
+  $('still-gallery-mode').hidden = camera;
+  $('camera-gallery-mode').hidden = !camera;
+  $('gallery-name-search').hidden = camera;
+  $('gallery-upload').hidden = camera;
+  $('browse-camera-gallery').hidden = camera;
+  $('gallery-grid').classList.toggle('camera-grid', camera);
+  delete $('gallery-grid').dataset.cameraPage;
   $('gallery-grid').innerHTML = '<div class="empty"><p>正在读取图像…</p></div>';
+  $('gallery-prev').disabled = $('gallery-next').disabled = true;
+  $('gallery-pagination').textContent = '读取中';
+  $('gallery-summary').textContent = '读取图库…';
+  const cameraUpdate = refreshCameraGallery(version, camera);
+  if (camera) return cameraUpdate;
+  const params = new URLSearchParams({source, modality: $('gallery-modality').value, page: state.galleryPage, q: $('gallery-filter').value, size: 20});
   try {
     const payload = await api(`/api/gallery?${params}`);
     if (version !== state.galleryRequest) return;
@@ -275,7 +295,12 @@ async function loadGallery() {
     $('gallery-next').disabled = payload.page >= payload.pages;
     $('gallery-grid').innerHTML = payload.items.length ? payload.items.map((item) => `<button class="gallery-item" data-id="${esc(item.id)}"><img src="${item.url}" alt="${esc(item.label)}" loading="lazy"><span>${esc(item.label)}</span></button>`).join('') : '<div class="empty"><h3>当前条件下没有图像</h3><p>调整筛选条件，或点击“添加本地行人图”。</p></div>';
     $('gallery-grid').querySelectorAll('button').forEach((button) => button.addEventListener('click', () => showImage(payload.items.find((item) => item.id === button.dataset.id))));
-  } catch (error) { $('gallery-grid').innerHTML = `<div class="empty"><h3>图库读取失败</h3><p>${esc(error.message)}</p></div>`; }
+  } catch (error) {
+    if (version !== state.galleryRequest) return;
+    $('gallery-grid').innerHTML = `<div class="empty"><h3>图库读取失败</h3><p>${esc(error.message)}</p></div>`;
+    $('gallery-pagination').textContent = '—';
+    $('gallery-summary').textContent = '读取失败';
+  }
 }
 
 function formatTime(value) { return new Date(value).toLocaleString('zh-CN', {hour12: false}); }
@@ -635,7 +660,32 @@ $('query-detail').addEventListener('click', () => { if (state.query) showImage(s
 $('close-dialog').addEventListener('click', () => $('image-dialog').close());
 $('image-dialog').addEventListener('click', (event) => { if (event.target === $('image-dialog')) { const rect = $('image-dialog').getBoundingClientRect(); if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) $('image-dialog').close(); } });
 $('no-match').addEventListener('click', guarded(() => saveReview('no_match')));
-['gallery-source', 'gallery-modality'].forEach((id) => $(id).addEventListener('change', () => { state.galleryPage = 1; loadGallery(); }));
+['gallery-source', 'gallery-modality', 'camera-gallery-modality'].forEach((id) => $(id).addEventListener('change', () => {
+  if (id === 'gallery-source' && $('gallery-source').value === 'local') {
+    const counts = state.status?.counts.local;
+    const modality = $('gallery-modality');
+    const other = modality.value === 'thermal' ? 'visible' : 'thermal';
+    if (counts && !counts[modality.value] && counts[other]) modality.value = other;
+  }
+  state.galleryPage = 1;
+  loadGallery();
+}));
+$('gallery-refresh').addEventListener('click', loadGallery);
+document.querySelectorAll('[data-browse]').forEach((link) => link.addEventListener('click', (event) => {
+  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  const source = link.dataset.browse;
+  $('gallery-source').value = source;
+  state.galleryPage = 1;
+  if (source === 'camera') $('camera-gallery-modality').value = 'all';
+  else {
+    const counts = state.status?.counts.local;
+    $('gallery-modality').value = counts?.thermal && !counts.visible ? 'thermal' : 'visible';
+    $('gallery-filter').value = '';
+  }
+  if (location.hash === '#gallery') loadGallery();
+  else { saveFilters(); location.hash = 'gallery'; }
+}));
 let filterTimer;
 $('gallery-filter').addEventListener('input', () => { clearTimeout(filterTimer); filterTimer = setTimeout(() => { state.galleryPage = 1; loadGallery(); }, 250); });
 $('gallery-prev').addEventListener('click', () => { if (state.galleryPage > 1) { state.galleryPage--; loadGallery(); } });

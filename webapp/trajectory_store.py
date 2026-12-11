@@ -1,6 +1,6 @@
 """Persistent trajectory schema and transactional index import shared by HTTP and capture."""
 from contextlib import closing, contextmanager
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 import io
 import os
 import re
@@ -68,6 +68,61 @@ def trajectory_db(workspace_dir):
         with db:
             _ensure_schema(db, path)
             yield db
+
+
+def snapshot_time(recording_start, offset):
+    return datetime.fromisoformat(recording_start) + timedelta(seconds=offset)
+
+
+def list_gallery(connection, page, page_size, modality, camera, start, end):
+    # An importer may commit while the browser is open. Read counts and cards from one snapshot.
+    connection.execute("BEGIN")
+    summary = dict(connection.execute("""
+        SELECT COUNT(*) AS recordings, COALESCE(SUM(b.tracks), 0) AS tracklets,
+               COALESCE(SUM(CASE WHEN c.modality='visible' THEN b.tracks END), 0) AS visible,
+               COALESCE(SUM(CASE WHEN c.modality='thermal' THEN b.tracks END), 0) AS thermal
+        FROM bundles b JOIN cameras c ON c.id=b.camera
+    """).fetchone())
+    latest_start = connection.execute("SELECT MAX(start) FROM tracks").fetchone()[0]
+    summary["latest_at"] = None
+    if latest_start is not None:
+        # The last snapshot must come from a track ending at or after the newest track's start.
+        # The earliest overlapping bundle bounds the scan on the existing tracks_window index.
+        recent = connection.execute("""
+            SELECT b.start, t.offset FROM tracks t JOIN bundles b ON b.id=t.bundle
+            WHERE t.start >= (SELECT MIN(start) FROM bundles WHERE tracks>0 AND end>=?)
+              AND t.end >= ?
+        """, (latest_start, latest_start))
+        summary["latest_at"] = utc(max(snapshot_time(row["start"], row["offset"]) for row in recent))
+
+    filters = []
+    params = []
+    for clause, value in (("c.modality = ?", None if modality == "all" else modality),
+                          ("t.camera = ?", camera), ("t.end >= ?", start), ("t.start < ?", end)):
+        if value is not None:
+            filters.append(clause)
+            params.append(value)
+    where = " WHERE " + " AND ".join(filters) if filters else ""
+    total = summary["tracklets"] if modality == "all" else summary[modality]
+    if camera is not None or start is not None or end is not None:
+        total = connection.execute(
+            "SELECT COUNT(*) FROM tracks t JOIN cameras c ON c.id=t.camera" + where, params
+        ).fetchone()[0]
+    rows = connection.execute("""
+        SELECT t.id, t.camera, c.name AS camera_name, c.modality, t.start, t.end,
+               b.start AS recording_start, t.offset, f.track IS NOT NULL AS has_local_frame
+        FROM tracks t JOIN bundles b ON b.id=t.bundle JOIN cameras c ON c.id=t.camera
+        LEFT JOIN local_frames f ON f.track=t.id
+        """ + where + " ORDER BY t.start DESC, t.end DESC, t.id DESC LIMIT ? OFFSET ?",
+        (*params, page_size, (page - 1) * page_size))
+    items = []
+    for row in rows:
+        item = dict(row)
+        item["snapshot_at"] = utc(snapshot_time(item.pop("recording_start"), item.pop("offset")))
+        item["has_local_frame"] = bool(item["has_local_frame"])
+        item["image_url"] = f"/api/trajectory/tracks/{item['id']}/image"
+        items.append(item)
+    return {"summary": summary, "total": total, "page": page, "page_size": page_size, "items": items}
 
 
 def ensure_local_camera(workspace_dir, camera_id, modality):

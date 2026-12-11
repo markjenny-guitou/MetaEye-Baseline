@@ -1,18 +1,18 @@
 """Per-workspace video index and point-level trajectory retrieval."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import json
 from threading import BoundedSemaphore
 from tempfile import TemporaryDirectory
 import uuid
 
-from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, Response
 from pydantic import AwareDatetime, BaseModel, Field
 
 
 from metaeye.trajectory_schema import MODALITIES, FrameRef
-from .trajectory_store import trajectory_db, import_index, jpeg, utc
+from .trajectory_store import trajectory_db, import_index, jpeg, list_gallery, snapshot_time, utc
 
 
 class Camera(BaseModel):
@@ -102,6 +102,17 @@ def create_router(workspace, available_models, encode):
         if not (root / "capture.sqlite").is_file():
             return {"registered": False}
         return {"registered": True, **SegmentQueue(root).status()}
+
+    @router.get("/gallery")
+    def gallery(page: int = Query(1, ge=1, le=100_000_000), page_size: int = Query(24, ge=1, le=100),
+                modality: str = Query("all", pattern=r"^(all|visible|thermal)$"),
+                camera: str | None = Query(None, pattern=r"^[A-Za-z0-9_-]{1,32}$"),
+                start: AwareDatetime | None = None, end: AwareDatetime | None = None):
+        if start is not None and end is not None and start >= end:
+            raise HTTPException(422, "结束时间需晚于开始时间。")
+        with db() as connection:
+            return list_gallery(connection, page, page_size, modality, camera,
+                                utc(start) if start is not None else None, utc(end) if end is not None else None)
 
     @router.get("/models/{model_id}/{filename}")
     def download_model(model_id: str, filename: str):
@@ -245,7 +256,7 @@ def create_router(workspace, available_models, encode):
                     count += 1
                     similarity = float(vector @ np.frombuffer(row["embedding"], dtype="<f4"))
                     if similarity >= threshold:
-                        snapshot = datetime.fromisoformat(row["recording_start"]) + timedelta(seconds=row["offset"])
+                        snapshot = snapshot_time(row["recording_start"], row["offset"])
                         candidate = {key: row[key] for key in row.keys()
                                      if key not in {"embedding", "recording_start", "local_frame"}}
                         candidate.update(score=similarity, snapshot_at=utc(snapshot),
