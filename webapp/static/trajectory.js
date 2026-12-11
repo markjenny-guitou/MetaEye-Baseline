@@ -146,7 +146,7 @@ window.MetaEyeTrajectory = (() => {
     }
     setPlan(reloadMap);
     if (!setup.models.length) message('当前未接入轨迹检索模型，请先准备与录像索引匹配的 ONNX 模型。');
-    else if (!setup.bundles.length) message('先上传平面图、登记机位，再导入本地生成的录像索引包。');
+    else if (!setup.bundles.length) message('等待首段录像入库，也可以手动导入已生成的索引包。');
     else message('已建库 ' + setup.bundles.length + ' 段录像，选择查询图与时间范围开始检索。');
   }
 
@@ -193,6 +193,41 @@ window.MetaEyeTrajectory = (() => {
       }
     });
     return control;
+  }
+
+  function localEvidence(track) {
+    const group = element('div', null, 'tr-local-evidence');
+    const content = element('div');
+    const toolbar = element('div', null, 'tr-review');
+    const basePath = base + '/tracks/' + encodeURIComponent(track.id);
+    const items = [
+      {title: '查看带框原帧', route: '/frame', tag: 'img'},
+      {title: '回放附近片段', route: '/clip', tag: 'video'}
+    ];
+    for (const item of items) {
+      const button = element('button', item.title, 'button quiet');
+      button.type = 'button';
+      toolbar.append(button);
+      button.addEventListener('click', () => {
+        const player = element(item.tag);
+        if (item.tag === 'video') {
+          player.controls = true;
+          player.autoplay = true;
+        } else {
+          player.alt = '命中的原始画面与行人框';
+        }
+        const status = element('p', '正在读取本地原录像…', 'help');
+        player.addEventListener(item.tag === 'video' ? 'loadedmetadata' : 'load', () => status.remove());
+        player.addEventListener('error', () => {
+          status.textContent = '读取失败。请检查原录像是否在本机，并稍后重试。';
+          player.hidden = true;
+        });
+        content.replaceChildren(status, player);
+        player.src = basePath + item.route;
+      });
+    }
+    group.append(toolbar, content);
+    return group;
   }
 
   function render(result, selected = result.route[0] || result.candidates[0]?.id) {
@@ -250,22 +285,34 @@ window.MetaEyeTrajectory = (() => {
         reviewButton(result, track, 'rejected', '排除候选'),
         reviewButton(result, track, 'pending', '恢复待复核'));
       description.append(controls);
+      if (track.snapshot_at) {
+        const timing = track.snapshot_in_window ? '' : '（片段与查询时段重叠，代表帧在时段外）';
+        description.append(element('p', '截图时间 ' + format(track.snapshot_at) + timing, 'help'));
+      }
+      if (Number.isInteger(track.frame_index)) {
+        description.append(element('p', '段内帧序号 ' + track.frame_index + '（从 0 计）', 'help'),
+          localEvidence(track));
+      }
       card.append(image, description);
       panel.append(card);
     }
 
     if (result.candidates.length) {
-      const details = element('details');
-      details.append(element('summary', '查看全部展示候选'));
-      const list = element('div', null, 'tr-candidates');
-      for (const track of result.candidates) {
-        const button = element('button', describe(track) + ' · ' + decisions[result.reviews[track.id] || 'pending'], 'text-button');
+      const first = element('div', null, 'tr-candidates');
+      const extra = element('div', null, 'tr-candidates');
+      result.candidates.forEach((candidate, index) => {
+        const button = element('button', (index + 1) + '. ' + describe(candidate) + ' · ' +
+          decisions[result.reviews[candidate.id] || 'pending'], 'text-button');
         button.type = 'button';
-        button.addEventListener('click', () => render(result, track.id));
-        list.append(button);
+        button.addEventListener('click', () => render(result, candidate.id));
+        (index < 5 ? first : extra).append(button);
+      });
+      panel.append(element('h3', '相似候选'), first);
+      if (result.candidates.length > 5) {
+        const details = element('details');
+        details.append(element('summary', '查看其余 ' + (result.candidates.length - 5) + ' 个候选'), extra);
+        panel.append(details);
       }
-      details.append(list);
-      panel.append(details);
     }
     map();
   }
@@ -286,7 +333,38 @@ window.MetaEyeTrajectory = (() => {
     });
   }
 
+  async function captureStatus() {
+    const box = el('tr-capture-status');
+    const data = await api(base + '/capture-status');
+    box.replaceChildren();
+    if (!data.registered) return;
+    const latest = data.latest_completed_start ? format(data.latest_completed_start) : '暂无';
+    const status = element('p', '本机录像 · 录制中 ' + data.recording + ' 段 · 待处理 ' + data.pending +
+      ' 段 · 处理中 ' + data.processing + ' 段 · 已完成 ' + data.completed + ' 段 · 失败 ' + data.failed +
+      ' 段 · 中断 ' + data.incomplete + ' 段。最近已入库录像的开始时间 ' + latest, 'help');
+    const reload = element('button', '刷新采集状态', 'text-button');
+    reload.type = 'button';
+    reload.addEventListener('click', async () => {
+      reload.disabled = true;
+      try { await Promise.all([captureStatus(), refresh()]); }
+      catch (error) { message(error.message, true); reload.disabled = false; }
+    });
+    box.append(status, reload);
+    if (data.recent_errors?.length) {
+      const errors = element('details');
+      errors.append(element('summary', '最近失败或中断的录像'));
+      const list = element('ul', null, 'tr-index-list');
+      list.append(...data.recent_errors.map(item => element('li', item.camera + ' · ' +
+        format(item.start) + ' · ' + item.error)));
+      errors.append(list);
+      box.append(errors);
+    }
+  }
+
   function bind() {
+    const status = element('div');
+    status.id = 'tr-capture-status';
+    el('tr-banner').after(status);
     form('tr-search', async (data) => {
       const start = new Date(el('tr-start').value);
       const end = new Date(el('tr-end').value);
@@ -353,7 +431,7 @@ window.MetaEyeTrajectory = (() => {
       bind();
       initialized = true;
     }
-    try { await Promise.all([refresh(), history()]); }
+    try { await Promise.all([refresh(), history(), captureStatus()]); }
     catch (error) { message(error.message, true); }
   }
 

@@ -1,0 +1,155 @@
+"""Persistent trajectory schema and transactional index import shared by HTTP and capture."""
+from contextlib import closing, contextmanager
+from datetime import timedelta, timezone
+import io
+import os
+import re
+from pathlib import Path
+import sqlite3
+from uuid import uuid4
+from zipfile import BadZipFile, ZipFile
+
+from fastapi import HTTPException
+from PIL import Image, ImageOps
+from pydantic import ValidationError
+
+from metaeye.trajectory_schema import Bundle, MAX_ARCHIVE, MAX_EXPANDED_ARCHIVE, MAX_TRACKS, MODALITIES
+
+
+def utc(value):
+    return value.astimezone(timezone.utc).isoformat(timespec="microseconds")
+
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS cameras (id TEXT PRIMARY KEY, name TEXT, modality TEXT, x REAL, y REAL);
+CREATE TABLE IF NOT EXISTS links (source TEXT, target TEXT, min_seconds INTEGER,
+max_seconds INTEGER, bidirectional INTEGER, PRIMARY KEY(source,target));
+CREATE TABLE IF NOT EXISTS plan (id INTEGER PRIMARY KEY, image BLOB);
+CREATE TABLE IF NOT EXISTS bundles (id TEXT PRIMARY KEY, camera TEXT, model TEXT, source_name TEXT,
+start TEXT, end TEXT, tracks INTEGER);
+CREATE TABLE IF NOT EXISTS tracks (id TEXT PRIMARY KEY, bundle TEXT, camera TEXT,
+start TEXT, end TEXT, offset REAL, image BLOB, embedding BLOB);
+CREATE INDEX IF NOT EXISTS tracks_window ON tracks(start,end);
+CREATE TABLE IF NOT EXISTS queries (id TEXT PRIMARY KEY, created_at TEXT, payload TEXT, image BLOB);
+CREATE TABLE IF NOT EXISTS local_frames (track TEXT PRIMARY KEY, recording TEXT NOT NULL, ref TEXT NOT NULL);
+"""
+
+
+def _table(db, name):
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
+
+
+def _ensure_schema(db, path):
+    if _table(db, "local_frames"):
+        return
+    db.execute("BEGIN IMMEDIATE")
+    if not _table(db, "local_frames"):
+        if _table(db, "tracks"):
+            # A second read connection gets a consistent pre-migration snapshot while writers are excluded.
+            backup = path.with_name(f"trajectory.before-frame-links.{uuid4().hex}.sqlite")
+            temporary = backup.with_suffix(".partial")
+            try:
+                with closing(sqlite3.connect(path)) as source, closing(sqlite3.connect(temporary)) as target:
+                    source.backup(target)
+                os.replace(temporary, backup)
+            finally:
+                temporary.unlink(missing_ok=True)
+        for statement in _SCHEMA.split(";"):
+            if statement.strip():
+                db.execute(statement)
+    db.commit()
+
+
+@contextmanager
+def trajectory_db(workspace_dir):
+    path = Path(workspace_dir) / "trajectory.sqlite"
+    with closing(sqlite3.connect(path, timeout=30)) as db:
+        db.row_factory = sqlite3.Row
+        with db:
+            _ensure_schema(db, path)
+            yield db
+
+
+def ensure_local_camera(workspace_dir, camera_id, modality):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", camera_id) or modality not in MODALITIES:
+        raise HTTPException(422, "机位编号或模态不正确。")
+    with trajectory_db(workspace_dir) as connection:
+        connection.execute("INSERT OR IGNORE INTO cameras(id,name,modality,x,y) VALUES(?,?,?,0.5,0.5)",
+                           (camera_id, camera_id, modality))
+        registered = connection.execute("SELECT modality FROM cameras WHERE id=?", (camera_id,)).fetchone()
+        if registered["modality"] != modality:
+            raise HTTPException(409, "该机位已使用其他模态，请核对输入或注册独立机位。")
+
+
+def jpeg(content, max_pixels, thumbnail):
+    try:
+        with Image.open(io.BytesIO(content)) as image:
+            if image.width * image.height > max_pixels:
+                raise ValueError
+            image = ImageOps.exif_transpose(image).convert("RGB")
+            image.thumbnail(thumbnail)
+            output = io.BytesIO()
+            image.save(output, "JPEG", quality=92)
+            return output.getvalue()
+    except (OSError, ValueError, Image.DecompressionBombError) as error:
+        raise HTTPException(422, "无法读取图像，或图像尺寸过大。") from error
+
+
+def import_index(workspace_dir, source, model_hashes, *, recording_id=None):
+    import numpy as np
+
+    source.seek(0, 2)
+    size = source.tell()
+    source.seek(0)
+    if size > MAX_ARCHIVE:
+        raise HTTPException(413, "索引包最大为 48 MB，请分段导入。")
+    try:
+        with ZipFile(source) as archive:
+            infos = archive.infolist()
+            if len(infos) > MAX_TRACKS + 1 or sum(info.file_size for info in infos) > MAX_EXPANDED_ARCHIVE:
+                raise HTTPException(413, "索引包内容过大，请分段导入。")
+            names = set(archive.namelist())
+            if len(names) != len(infos):
+                raise HTTPException(422, "索引包有重复文件。")
+            bundle = Bundle.model_validate_json(archive.read("manifest.json"))
+            if recording_id is not None and (bundle.version != 2 or recording_id != bundle.recording_id):
+                raise HTTPException(422, "索引与本机登记的录像不匹配。")
+            if bundle.model_sha256 not in model_hashes:
+                raise HTTPException(409, "索引使用的模型与网站上的模型不同，请用当前模型重新建库。")
+            with trajectory_db(workspace_dir) as connection:
+                connection.execute("BEGIN IMMEDIATE")
+                existing = connection.execute("SELECT tracks FROM bundles WHERE id=?", (bundle.id,)).fetchone()
+                if existing and recording_id is None:
+                    return {"id": bundle.id, "tracks": existing["tracks"], "duplicate": True}
+                camera = connection.execute("SELECT * FROM cameras WHERE id=?", (bundle.camera,)).fetchone()
+                if not camera or camera["modality"] != bundle.modality:
+                    raise HTTPException(409, "请先在地图上登记该摄像头，并使编号与模态和索引包一致。")
+                if existing:
+                    # A previously uploaded package can never grant access to local video.
+                    # Rebuild a worker import from the trusted package before attaching local references.
+                    connection.execute("DELETE FROM local_frames WHERE track IN (SELECT id FROM tracks WHERE bundle=?)", (bundle.id,))
+                    connection.execute("DELETE FROM tracks WHERE bundle=?", (bundle.id,))
+                    connection.execute("DELETE FROM bundles WHERE id=?", (bundle.id,))
+                connection.execute("INSERT INTO bundles(id,camera,model,source_name,start,end,tracks) VALUES(?,?,?,?,?,?,?)",
+                                   (bundle.id, bundle.camera, bundle.model_sha256, bundle.source_name,
+                                    utc(bundle.start), utc(bundle.start + timedelta(seconds=bundle.duration)), len(bundle.tracks)))
+                for index, track in enumerate(bundle.tracks):
+                    snapshot = track.start if track.snapshot is None else track.snapshot
+                    if not track.start < track.end <= bundle.duration or not track.start <= snapshot <= track.end:
+                        raise HTTPException(422, "片段时间超出录像覆盖范围。")
+                    image = jpeg(archive.read(track.image), 3_000_000, (400, 640))
+                    vector = np.asarray(track.embedding, dtype="<f4")
+                    norm = float(np.linalg.norm(vector))
+                    if not np.isfinite(norm) or not 0.98 <= norm <= 1.02:
+                        raise HTTPException(422, "索引包含无效的行人特征。")
+                    connection.execute("INSERT INTO tracks(id,bundle,camera,start,end,offset,image,embedding) VALUES(?,?,?,?,?,?,?,?)",
+                                       (f"{bundle.id}-{index}", bundle.id, bundle.camera,
+                                        utc(bundle.start + timedelta(seconds=track.start)),
+                                        utc(bundle.start + timedelta(seconds=track.end)), snapshot,
+                                        image, (vector / norm).tobytes()))
+                    if recording_id is not None:
+                        connection.execute("INSERT INTO local_frames(track,recording,ref) VALUES(?,?,?)",
+                                           (f"{bundle.id}-{index}", recording_id, track.frame.model_dump_json()))
+    except (BadZipFile, KeyError, ValidationError, RuntimeError, NotImplementedError, OverflowError) as error:
+        raise HTTPException(422, "索引包格式无效，请导入本地建库脚本生成的 ZIP。") from error
+    return {"id": bundle.id, "tracks": len(bundle.tracks), "duplicate": bool(existing)}

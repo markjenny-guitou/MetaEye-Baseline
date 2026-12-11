@@ -1,27 +1,18 @@
 """Per-workspace video index and point-level trajectory retrieval."""
 
-from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
-import io
 import json
-import sqlite3
+from threading import BoundedSemaphore
 from tempfile import TemporaryDirectory
 import uuid
-from zipfile import BadZipFile, ZipFile
 
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, Response
-from PIL import Image, ImageOps
-from pydantic import AwareDatetime, BaseModel, Field, ValidationError
+from pydantic import AwareDatetime, BaseModel, Field
 
 
-MODALITIES = {"visible", "thermal"}
-MAX_ARCHIVE = 48 * 1024 * 1024
-DIMENSIONS = 768
-
-
-def utc(value):
-    return value.astimezone(timezone.utc).isoformat(timespec="microseconds")
+from metaeye.trajectory_schema import MODALITIES, FrameRef
+from .trajectory_store import trajectory_db, import_index, jpeg, utc
 
 
 class Camera(BaseModel):
@@ -40,43 +31,9 @@ class Connection(BaseModel):
     bidirectional: bool = True
 
 
-class Track(BaseModel):
-    start: float = Field(ge=0)
-    end: float = Field(gt=0)
-    snapshot: float | None = Field(default=None, ge=0)
-    image: str = Field(pattern=r"^tracks/[0-9]{1,6}\.jpg$")
-    embedding: list[float] = Field(min_length=DIMENSIONS, max_length=DIMENSIONS)
-
-
-class Bundle(BaseModel):
-    version: int = Field(ge=1, le=1)
-    id: str = Field(pattern=r"^[a-f0-9]{64}$")
-    camera: str = Field(pattern=r"^[A-Za-z0-9_-]{1,32}$")
-    modality: str = Field(pattern=r"^(visible|thermal)$")
-    model_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
-    source_name: str = Field(min_length=1, max_length=180)
-    start: AwareDatetime
-    duration: float = Field(gt=0, le=86400)
-    tracks: list[Track] = Field(max_length=2000)
-
-
 class Review(BaseModel):
     track: str
     decision: str = Field(pattern=r"^(confirmed|rejected|pending)$")
-
-
-def jpeg(content, max_pixels, thumbnail):
-    try:
-        with Image.open(io.BytesIO(content)) as image:
-            if image.width * image.height > max_pixels:
-                raise ValueError
-            image = ImageOps.exif_transpose(image).convert("RGB")
-            image.thumbnail(thumbnail)
-            output = io.BytesIO()
-            image.save(output, "JPEG", quality=92)
-            return output.getvalue()
-    except (OSError, ValueError, Image.DecompressionBombError) as error:
-        raise HTTPException(422, "无法读取图像，或图像尺寸过大。") from error
 
 
 def build_route(candidates, links):
@@ -112,24 +69,8 @@ def build_route(candidates, links):
 def create_router(workspace, available_models, encode):
     router = APIRouter(prefix="/api/trajectory")
 
-    @contextmanager
     def db():
-        with closing(sqlite3.connect(workspace() / "trajectory.sqlite", timeout=12)) as connection:
-            connection.row_factory = sqlite3.Row
-            with connection:
-                connection.executescript("""
-                    CREATE TABLE IF NOT EXISTS cameras (id TEXT PRIMARY KEY, name TEXT, modality TEXT, x REAL, y REAL);
-                    CREATE TABLE IF NOT EXISTS links (source TEXT, target TEXT, min_seconds INTEGER,
-                        max_seconds INTEGER, bidirectional INTEGER, PRIMARY KEY(source,target));
-                    CREATE TABLE IF NOT EXISTS plan (id INTEGER PRIMARY KEY, image BLOB);
-                    CREATE TABLE IF NOT EXISTS bundles (id TEXT PRIMARY KEY, camera TEXT, model TEXT, source_name TEXT,
-                        start TEXT, end TEXT, tracks INTEGER);
-                    CREATE TABLE IF NOT EXISTS tracks (id TEXT PRIMARY KEY, bundle TEXT, camera TEXT,
-                        start TEXT, end TEXT, offset REAL, image BLOB, embedding BLOB);
-                    CREATE INDEX IF NOT EXISTS tracks_window ON tracks(start,end);
-                    CREATE TABLE IF NOT EXISTS queries (id TEXT PRIMARY KEY, created_at TEXT, payload TEXT, image BLOB);
-                """)
-                yield connection
+        return trajectory_db(workspace())
 
     def options():
         for entry in available_models():
@@ -153,6 +94,14 @@ def create_router(workspace, available_models, encode):
         return {"cameras": cameras, "links": links, "bundles": bundles, "plan": plan,
                 "models": [{"id": entry["id"], "name": entry["name"], "stage": entry["stage"],
                             "sha256": metadata["model_sha256"]} for entry, metadata in options()]}
+
+    @router.get("/capture-status")
+    def capture_status():
+        from capture.queue import SegmentQueue
+        root = workspace() / "capture"
+        if not (root / "capture.sqlite").is_file():
+            return {"registered": False}
+        return {"registered": True, **SegmentQueue(root).status()}
 
     @router.get("/models/{model_id}/{filename}")
     def download_model(model_id: str, filename: str):
@@ -203,49 +152,8 @@ def create_router(workspace, available_models, encode):
 
     @router.post("/bundles", status_code=201)
     def import_bundle(file: UploadFile = File(...)):
-        import numpy as np
-
-        if file.size and file.size > MAX_ARCHIVE:
-            raise HTTPException(413, "索引包最大为 48 MB，请分段导入。")
-        try:
-            with ZipFile(file.file) as archive:
-                infos = archive.infolist()
-                if len(infos) > 2001 or sum(info.file_size for info in infos) > 64 * 1024 * 1024:
-                    raise HTTPException(413, "索引包内容过大，请分段导入。")
-                names = set(archive.namelist())
-                if len(names) != len(infos):
-                    raise HTTPException(422, "索引包有重复文件。")
-                bundle = Bundle.model_validate_json(archive.read("manifest.json"))
-                if not any(metadata["model_sha256"] == bundle.model_sha256 for _, metadata in options()):
-                    raise HTTPException(409, "索引使用的模型与网站上的模型不同，请用当前模型重新建库。")
-                with db() as connection:
-                    connection.execute("BEGIN IMMEDIATE")
-                    existing = connection.execute("SELECT tracks FROM bundles WHERE id=?", (bundle.id,)).fetchone()
-                    if existing:
-                        return {"id": bundle.id, "tracks": existing["tracks"], "duplicate": True}
-                    camera = connection.execute("SELECT * FROM cameras WHERE id=?", (bundle.camera,)).fetchone()
-                    if not camera or camera["modality"] != bundle.modality:
-                        raise HTTPException(409, "请先在地图上登记该摄像头，并使编号与模态和索引包一致。")
-                    connection.execute("INSERT INTO bundles VALUES(?,?,?,?,?,?,?)",
-                                       (bundle.id, bundle.camera, bundle.model_sha256, bundle.source_name,
-                                        utc(bundle.start), utc(bundle.start + timedelta(seconds=bundle.duration)), len(bundle.tracks)))
-                    for index, track in enumerate(bundle.tracks):
-                        snapshot = track.start if track.snapshot is None else track.snapshot
-                        if not track.start < track.end <= bundle.duration or not track.start <= snapshot <= track.end:
-                            raise HTTPException(422, "片段时间超出录像覆盖范围。")
-                        image = jpeg(archive.read(track.image), 3_000_000, (400, 640))
-                        vector = np.asarray(track.embedding, dtype="<f4")
-                        norm = float(np.linalg.norm(vector))
-                        if not np.isfinite(norm) or not 0.98 <= norm <= 1.02:
-                            raise HTTPException(422, "索引包含无效的行人特征。")
-                        connection.execute("INSERT INTO tracks VALUES(?,?,?,?,?,?,?,?)",
-                                           (f"{bundle.id}-{index}", bundle.id, bundle.camera,
-                                            utc(bundle.start + timedelta(seconds=track.start)),
-                                            utc(bundle.start + timedelta(seconds=track.end)), snapshot,
-                                            image, (vector / norm).tobytes()))
-        except (BadZipFile, KeyError, ValidationError, RuntimeError, NotImplementedError, OverflowError) as error:
-            raise HTTPException(422, "索引包格式无效，请导入本地建库脚本生成的 ZIP。") from error
-        return {"id": bundle.id, "tracks": len(bundle.tracks), "duplicate": False}
+        hashes = {metadata["model_sha256"] for _, metadata in options()}
+        return import_index(workspace(), file.file, hashes)
 
     @router.get("/tracks/{track_id}/image")
     def evidence(track_id: str):
@@ -254,6 +162,48 @@ def create_router(workspace, available_models, encode):
         if row is None:
             raise HTTPException(404)
         return Response(row["image"], media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
+
+    media_slots = BoundedSemaphore(2)
+
+    def recording_response(track_id, clip):
+        # Workspace selection is resolved from the authenticated request on each call.
+        owner = workspace()
+        with trajectory_db(owner) as connection:
+            row = connection.execute("""SELECT t.bundle,t.offset,f.recording,f.ref FROM tracks t
+                JOIN local_frames f ON f.track=t.id WHERE t.id=?""", (track_id,)).fetchone()
+        if row is None:
+            raise HTTPException(404, "该工作区没有此候选对应的本地原帧。")
+
+        from capture.queue import SegmentQueue
+        from capture.playback import render_frame, render_clip
+        queue = SegmentQueue(owner / "capture")
+        try:
+            segment = queue.segment_for_bundle(row["bundle"])
+        except FileNotFoundError:
+            segment = None
+        if segment is None or segment.id != row["recording"]:
+            raise HTTPException(404, "对应的本地录像尚未就绪或已移走。")
+        if not media_slots.acquire(blocking=False):
+            raise HTTPException(429, "正在读取其他录像，请稍后重试。")
+        try:
+            if clip:
+                data = render_clip(segment, queue.neighbors(segment), row["offset"])
+            else:
+                data = render_frame(segment.path, FrameRef.model_validate_json(row["ref"]))
+        except (ValueError, OSError, RuntimeError, ImportError, IndexError) as error:
+            raise HTTPException(422, "暂时无法解码原始录像，请核对文件和本机编解码器。") from error
+        finally:
+            media_slots.release()
+        return Response(data, media_type="video/mp4" if clip else "image/jpeg",
+                        headers={"Cache-Control": "private, no-store"})
+
+    @router.get("/tracks/{track_id}/frame")
+    def original_frame(track_id: str):
+        return recording_response(track_id, clip=False)
+
+    @router.get("/tracks/{track_id}/clip")
+    def original_clip(track_id: str):
+        return recording_response(track_id, clip=True)
 
     @router.post("/search")
     def search(model: str = Form(...), start: AwareDatetime = Form(...), end: AwareDatetime = Form(...),
@@ -287,14 +237,22 @@ def create_router(workspace, available_models, encode):
                 vector = encode(entry, query)
             with db() as connection:
                 rows = connection.execute("""SELECT t.id,t.camera,t.start,t.end,t.offset,t.embedding,
-                    c.name,c.modality,b.source_name FROM tracks t JOIN cameras c ON c.id=t.camera
-                    JOIN bundles b ON b.id=t.bundle WHERE b.model=? AND t.start<? AND t.end>?
+                    c.name,c.modality,b.source_name,b.start AS recording_start,f.ref AS local_frame
+                    FROM tracks t JOIN cameras c ON c.id=t.camera LEFT JOIN local_frames f ON f.track=t.id
+                    JOIN bundles b ON b.id=t.bundle WHERE b.model=? AND t.start<? AND t.end>=?
                     AND (?='all' OR c.modality!=?)""", (metadata["model_sha256"], end_utc, start_utc, scope, modality))
                 for row in rows:
                     count += 1
                     similarity = float(vector @ np.frombuffer(row["embedding"], dtype="<f4"))
                     if similarity >= threshold:
-                        matches.append({key: row[key] for key in row.keys() if key != "embedding"} | {"score": similarity})
+                        snapshot = datetime.fromisoformat(row["recording_start"]) + timedelta(seconds=row["offset"])
+                        candidate = {key: row[key] for key in row.keys()
+                                     if key not in {"embedding", "recording_start", "local_frame"}}
+                        candidate.update(score=similarity, snapshot_at=utc(snapshot),
+                                         snapshot_in_window=start <= snapshot < end)
+                        if row["local_frame"]:
+                            candidate["frame_index"] = json.loads(row["local_frame"])["index"]
+                        matches.append(candidate)
         matches.sort(key=lambda item: (-item["score"], item["start"], item["id"]))
         result = {"id": uuid.uuid4().hex, "created_at": utc(datetime.now(timezone.utc)),
                   "start": start_utc, "end": end_utc, "modality": modality, "threshold": threshold, "scope": scope,
