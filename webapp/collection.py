@@ -94,7 +94,7 @@ def create_router(workspace):
             count, retained = db.execute("""SELECT COALESCE(SUM(t.images),0),COALESCE(SUM(b.tracks),0)
                 FROM bundles b JOIN bundle_image_totals t ON t.bundle=b.id WHERE b.camera=?""", (camera,)).fetchone()
         return {"camera": camera, "images": count, "retained": retained,
-                "job": sessions.status(camera), "cameras": sessions.cameras()}
+                "job": sessions.status(camera), "detector": sessions.detector_status(camera), "cameras": sessions.cameras()}
 
     @router.post("/start", status_code=202)
     async def start(request: Request):

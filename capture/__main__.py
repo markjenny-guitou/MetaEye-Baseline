@@ -42,7 +42,7 @@ def arguments():
     for command in (live, worker):
         command.add_argument("--fps", type=float, default=5.0)
         command.add_argument("--confidence", type=float, default=0.50)
-        command.add_argument("--device", choices=["cpu", "cuda"], help="行人检测设备，默认自动选择")
+        command.add_argument("--device", choices=["cpu", "cuda"], help="行人检测设备，默认自动选择；CUDA 显存不足时改用 CPU")
     worker.add_argument("--drain", action="store_true", help="处理完当前积压后退出")
     add.add_argument("video", type=Path)
     add.add_argument("--start", type=datetime.fromisoformat, required=True, help="第一帧的带时区时间")
@@ -77,9 +77,10 @@ def load_indexer(args):
 
     device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
     torch.set_num_threads(4)
-    print(f"行人检测设备 {device}", flush=True)
-    return VideoIndexer(encoder_loader=partial(load_encoder, args), device=device, fps=args.fps,
-                        confidence=args.confidence)
+    indexer = VideoIndexer(encoder_loader=partial(load_encoder, args), device=device, fps=args.fps,
+                           confidence=args.confidence)
+    print(f"行人检测设备 {indexer.detector.device}", flush=True)
+    return indexer
 
 
 def camera_connection(args):

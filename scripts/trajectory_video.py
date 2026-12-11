@@ -23,7 +23,7 @@ def main():
                         help="Inference device for the person ReID model")
     parser.add_argument("--fps", type=float, default=5, help="Number of frames to process per second")
     parser.add_argument("--confidence", type=float, default=0.50)
-    parser.add_argument("--device", choices=["cpu", "cuda"], help="Device for pedestrian detection")
+    parser.add_argument("--device", choices=["cpu", "cuda"], help="Pedestrian detection device (CUDA runs fall back to CPU on allocation failure)")
     args = parser.parse_args()
     if args.start.utcoffset() is None or not 0.25 <= args.fps <= 20 or not 0 < args.confidence <= 1:
         parser.error("Start must include a timezone. FPS must be 0.25–20 and confidence must be in (0,1].")
@@ -49,9 +49,9 @@ def main():
     indexer = VideoIndexer(path, encoder=encoder, reid_device=args.reid_device, device=detector_device,
                            fps=args.fps, confidence=args.confidence)
     print(f"ReID: {indexer.encoder.info['backend']} / {indexer.encoder.info['device_name']}, "
-          f"SHA-256 {indexer.model_sha}. Detector: {detector_device}.", flush=True)
+          f"SHA-256 {indexer.model_sha}. Detector: {indexer.detector.device}.", flush=True)
     bundle_id = indexer.build(args.video, args.output, camera=args.camera, modality=args.modality, start=args.start)
-    print(f"Index {bundle_id}: {args.output.resolve()}", flush=True)
+    print(f"Index {bundle_id}: {args.output.resolve()} (detector: {indexer.detector.device})", flush=True)
 
 
 if __name__ == "__main__":

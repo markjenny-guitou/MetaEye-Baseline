@@ -13,7 +13,8 @@ window.MetaEyeDevice = (() => {
   function format(info) {
     const kind = modes[info.device] || info.device;
     const name = info.device_name && info.device_name !== kind ? ' · ' + info.device_name : '';
-    return kind + name + ' · ' + info.backend + ' · ' + info.model_sha256.slice(0, 12);
+    const reason = info.reason ? '。' + info.reason : '';
+    return kind + name + ' · ' + info.backend + ' · ' + info.model_sha256.slice(0, 12) + reason;
   }
 
   function initialize() {
@@ -56,7 +57,7 @@ window.MetaEyeDevice = (() => {
     probeQueue = request.catch(() => {});
     pending.promise = request.then(info => {
       if (info && checks.get(view) === pending) {
-        status.textContent = '已就绪　' + format(info) + (info.reason ? '。' + info.reason : '');
+        status.textContent = '已就绪　' + format(info);
         save.disabled = saving || saved === selected;
         return info;
       }

@@ -41,7 +41,7 @@ window.MetaEyeCollection = (() => {
     let summary = '未开始采集';
     if (job) {
       const stage = job.active && job.stop_requested && job.state !== 'draining' ? '正在停止采集' : stages[job.state];
-      summary = stage + ' · ' + modes[job.mode];
+      summary = (job.active ? '' : '上次采集 · ') + stage + ' · ' + modes[job.mode];
       if (job.detail && (job.state === 'failed' || job.state === 'interrupted')) summary += '。' + job.detail;
       if (job.active && ['trial','continuous'].includes(job.mode)) field('collection-mode').value = job.mode;
     }
@@ -50,6 +50,14 @@ window.MetaEyeCollection = (() => {
       (job?.mode === 'continuous' ? '手动停止' : '—');
     field('collection-timing').textContent = '预计停止 ' + planned + ' · 最后收到画面 ' +
       (job?.last_frame_at ? format(job.last_frame_at) : '尚未收到');
+    const detector = data.detector;
+    const deviceLine = field('collection-detector');
+    deviceLine.hidden = !detector;
+    if (detector) {
+      const device = detector.device === 'cuda' ? 'GPU（CUDA）' : detector.device.toUpperCase();
+      deviceLine.textContent = '最近建库的行人检测设备　' + device + ' · ' + format(detector.updated_at) +
+        (detector.reason ? '。' + detector.reason : '');
+    }
     field('collection-count').textContent = data.camera + ' 累计已入库 ' + data.images +
       ' 张行人代表图，当前保留 ' + data.retained + ' 张';
     buttons(true);
@@ -87,6 +95,7 @@ window.MetaEyeCollection = (() => {
       field('collection-state').textContent = '正在读取机位状态…';
       field('collection-count').textContent = '';
       field('collection-timing').textContent = '';
+      field('collection-detector').hidden = true;
       refresh(version);
     }
   }

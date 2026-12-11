@@ -33,7 +33,7 @@ from .model_registry import models
 from .network_camera import router as network_camera_router
 from .paths import ROOT, STATE
 from .retention import create_router as retention_router
-from .reid_runtime import load_reid
+from .reid_runtime import ReIDDeviceError, load_reid
 from .reid_preferences import create_router as preference_router, read_preference
 from .sqlite_backup import backup_before_migration
 from .team import COOKIE, Team
@@ -291,6 +291,8 @@ def inference_slot():
         raise HTTPException(429, "模型正在处理另一项请求，请稍后重试。")
     try:
         yield
+    except ReIDDeviceError as error:
+        raise HTTPException(409, str(error)) from error
     finally:
         engine.lock.release()
 

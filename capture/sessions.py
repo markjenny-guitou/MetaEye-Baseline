@@ -5,6 +5,7 @@ import sqlite3
 from time import monotonic
 from uuid import uuid4
 
+from webapp.sqlite_backup import backup_before_migration
 from .queue import QueueBusy, capture_metadata
 
 ACTIVE = ("preparing", "connecting", "receiving", "reconnecting", "draining")
@@ -19,11 +20,22 @@ class RecordingSessions:
         self.queue = queue
         self.path = queue.root / "sessions.sqlite"
         with self._db() as db:
+            ready = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='detector_status'"
+            if db.execute(ready).fetchone():
+                return
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute(ready).fetchone():
+                return
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'").fetchone():
+                backup_before_migration(self.path, "detector-status")
             db.execute("""CREATE TABLE IF NOT EXISTS sessions (
                 camera TEXT PRIMARY KEY, id TEXT NOT NULL, origin TEXT NOT NULL, mode TEXT NOT NULL,
                 state TEXT NOT NULL, started_at TEXT NOT NULL, planned_end TEXT, last_frame_at TEXT,
                 ended_at TEXT, stop_requested INTEGER NOT NULL DEFAULT 0, detail TEXT NOT NULL DEFAULT ''
             )""")
+            db.execute("""CREATE TABLE detector_status (
+                camera TEXT PRIMARY KEY, segment TEXT NOT NULL, device TEXT NOT NULL,
+                reason TEXT NOT NULL, updated_at TEXT NOT NULL)""")
 
     @contextmanager
     def _db(self):
@@ -82,6 +94,18 @@ class RecordingSessions:
                 pass
         result["active"] = result["state"] in ACTIVE
         return result
+
+    def record_detector(self, segment, device, reason):
+        # Only the worker holding the workspace lease writes these fields.
+        with self._db() as db:
+            db.execute("""INSERT OR REPLACE INTO detector_status(camera,segment,device,reason,updated_at)
+                VALUES (?,?,?,?,?)""", (segment.camera, segment.id, device, reason, utcnow().isoformat()))
+
+    def detector_status(self, camera):
+        with self._db() as db:
+            row = db.execute("SELECT segment,device,reason,updated_at FROM detector_status WHERE camera=?",
+                             (camera,)).fetchone()
+        return dict(row) if row else None
 
     def cameras(self):
         with self._db() as db:

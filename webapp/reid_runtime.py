@@ -1,5 +1,6 @@
 """Choose a verified ReID artifact and run it on an available device."""
 
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import lru_cache
@@ -10,13 +11,30 @@ from pathlib import Path
 from tempfile import mkstemp
 from threading import Lock
 from time import monotonic
+from typing import NamedTuple
+from zipfile import is_zipfile
 
+from metaeye.inference_memory import is_cuda_oom, release_cuda_cache
 from metaeye.trajectory_schema import DIMENSIONS
 from .model_registry import artifact_paths
 
 
 _load_lock = Lock()
 _recent_failures = {}
+_loaded = OrderedDict()
+
+
+class ReIDDeviceError(ValueError):
+    """The requested runtime could not finish encoding the image."""
+
+
+class _ModelKey(NamedTuple):
+    path: Path
+    stamp: tuple
+    manifest: Path
+    manifest_stamp: tuple | None
+    backend: str
+    gpu: bool
 
 
 def _stamp(path):
@@ -112,7 +130,9 @@ def _torch_model(path, metadata, gpu, checksum):
     from metaeye.model import ReIDEncoder
 
     device = torch.device("cuda", torch.cuda.current_device()) if gpu else torch.device("cpu")
-    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+    # The training checkpoint also contains optimizer tensors. Map modern zip checkpoints
+    # so copying the encoder weights does not first materialize the entire training state.
+    checkpoint = torch.load(path, map_location="cpu", weights_only=True, mmap=is_zipfile(path))
     config = checkpoint["config"]
     model = ReIDEncoder(config, pretrained=False)
     model.load_state_dict(checkpoint["model"])
@@ -132,7 +152,6 @@ def _torch_model(path, metadata, gpu, checksum):
                   "pytorch", "gpu" if gpu else "cpu", name, forward)
 
 
-@lru_cache(maxsize=2)
 def _open_model(path, stamp, manifest, manifest_stamp, backend, gpu):
     import numpy as np
 
@@ -160,34 +179,47 @@ def _open_model(path, stamp, manifest, manifest_stamp, backend, gpu):
     return model
 
 
-def _try_model(path, manifest, backend, gpu):
-    # A failed CUDA kernel or allocation can occur after loading the entire checkpoint.
-    # Briefly reuse that diagnosis; a replaced file gets a new key immediately.
-    key = (path, _stamp(path), manifest, _stamp(manifest) if manifest.is_file() else None, backend, gpu)
+def _remember_failure(key, error, oom):
+    if len(_recent_failures) >= 16:
+        _recent_failures.clear()
+    _recent_failures[key] = (error, monotonic() + 15, oom)
+
+
+def _try_model(key):
     with _load_lock:
-        error, retry_at = _recent_failures.get(key, ("", 0))
+        error, retry_at, oom = _recent_failures.get(key, ("", 0, False))
         if monotonic() < retry_at:
-            return None, error
+            return None, error, oom
+        if key in _loaded:
+            _loaded.move_to_end(key)
+            return _loaded[key], "", False
+        if len(_loaded) >= 2:
+            _loaded.popitem(last=False)
+        oom = False
         try:
             model = _open_model(*key)
         except ImportError as exc:
-            error = f"{backend} 缺少或无法加载依赖 {exc.name or str(exc)}。"
+            error = f"{key.backend} 缺少或无法加载依赖 {exc.name or str(exc)}。"
         except Exception as exc:
-            error = f"{backend} {'GPU' if gpu else 'CPU'} 未就绪：{exc}"
+            oom = key.gpu and is_cuda_oom(exc)
+            error = "人物比对模型初始化时 GPU 显存不足。" if oom else (
+                f"{key.backend} {'GPU' if key.gpu else 'CPU'} 未就绪：{exc}")
         else:
+            _loaded[key] = model
             _recent_failures.pop(key, None)
-            return model, ""
-        if len(_recent_failures) >= 16:
-            _recent_failures.clear()
-        _recent_failures[key] = (error, monotonic() + 15)
-        return None, error
+            return model, "", False
+        _remember_failure(key, error, oom)
+    if oom:
+        release_cuda_cache()
+    return None, error, oom
 
 
 class ImageEncoder:
     """A shared loaded model and per-caller cache destination."""
 
-    def __init__(self, model, cache_dir, requested, reason):
+    def __init__(self, model, key, cache_dir, requested, reason):
         self._model = model
+        self._key = key
         self.cache_dir = Path(cache_dir)
         self.metadata = model.metadata
         self.info = {"requested": requested, "device": model.device, "device_name": model.device_name,
@@ -196,6 +228,38 @@ class ImageEncoder:
     def feature(self, item, private_cache=None):
         vector, _ = self.feature_with_source(item, private_cache)
         return vector
+
+    def _forward_pair(self, batch, flipped):
+        return self._model.embedding(batch) + self._model.embedding(flipped)
+
+    def _encode(self, batch, flipped):
+        if self._model is None:
+            self._model, reason, _ = _try_model(self._key)
+            if self._model is None:
+                raise ReIDDeviceError(reason)
+        try:
+            return self._forward_pair(batch, flipped)
+        except Exception as error:
+            if not self._key.gpu or not is_cuda_oom(error):
+                raise
+        # Drop the failed forward's traceback and the cached GPU model before retrying.
+        reason = "提取人物特征时 GPU 显存不足。"
+        with _load_lock:
+            _loaded.pop(self._key, None)
+            _remember_failure(self._key, reason, True)
+        self._model = None
+        release_cuda_cache()
+        if self.info["requested"] != "auto":
+            raise ReIDDeviceError(reason + "已指定 GPU，可选择自动或 CPU 后重试。")
+        # Keep the model binary and preprocessing fixed even when a different CPU export is installed.
+        cpu_key = self._key._replace(gpu=False)
+        model, error, _ = _try_model(cpu_key)
+        if model is None or model.metadata["model_sha256"] != self.metadata["model_sha256"]:
+            raise ReIDDeviceError(reason + "同一权重暂时无法在 CPU 上运行。" + error)
+        self._model, self._key = model, cpu_key
+        self.info.update(device="cpu", device_name=model.device_name,
+                         reason=reason + "已用同一权重在 CPU 上重新计算当前图像。")
+        return self._forward_pair(batch, flipped)
 
     def feature_with_source(self, item, private_cache=None):
         import numpy as np
@@ -214,7 +278,7 @@ class ImageEncoder:
         mean = np.asarray((0.485, 0.456, 0.406), dtype=np.float32)[:, None, None]
         std = np.asarray((0.229, 0.224, 0.225), dtype=np.float32)[:, None, None]
         batch = np.ascontiguousarray(((pixels - mean) / std)[None])
-        vector = self._model.embedding(batch) + self._model.embedding(np.ascontiguousarray(batch[..., ::-1]))
+        vector = self._encode(batch, np.ascontiguousarray(batch[..., ::-1]))
         norm = np.linalg.norm(vector)
         if not np.isfinite(norm) or norm <= 0:
             raise ValueError("人物比对模型产生无效特征。")
@@ -252,11 +316,17 @@ def load_reid(entry, preference, cache_dir):
             attempts.append(("pytorch", False, checkpoint))
     for backend, gpu, path in attempts:
         try:
-            model, reason = _try_model(path, manifest, backend, gpu)
+            key = _ModelKey(path, _stamp(path), manifest, _stamp(manifest) if manifest.is_file() else None, backend, gpu)
+            model, reason, oom = _try_model(key)
+            if oom and preference == "auto":
+                # A temporary GPU shortage must not switch an existing checkpoint index to another export.
+                reasons.append(reason)
+                key = key._replace(gpu=False)
+                model, reason, _ = _try_model(key)
         except OSError:
             model, reason = None, f"{path.name} 无法读取，请核对模型目录。"
         if model is not None:
-            return ImageEncoder(model, cache_dir, preference, " ".join(reasons))
+            return ImageEncoder(model, key, cache_dir, preference, " ".join(reasons))
         reasons.append(reason)
     detail = " ".join(reasons) or "缺少可用的 ONNX 导出或 PyTorch checkpoint。"
     raise ValueError(f"无法使用所选人物比对设备（{preference}）。{detail}")

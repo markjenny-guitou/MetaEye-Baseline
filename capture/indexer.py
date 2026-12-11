@@ -10,11 +10,10 @@ from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import av
-import torch
-from torchvision.models.detection import SSDLite320_MobileNet_V3_Large_Weights, ssdlite320_mobilenet_v3_large
 
 from metaeye.trajectory_schema import Bundle, FrameRef, MAX_ARCHIVE, MAX_EXPANDED_ARCHIVE, MAX_TRACKS
 from webapp.reid_runtime import load_reid
+from .detector import PedestrianDetector
 from .track_features import crop_jpeg, track_feature
 
 
@@ -92,27 +91,6 @@ class ShortTrackTracker:
                 track.observe(moment, image, box, confidence, index, pts, time_base)
                 self.active.append(track)
         return expired
-
-
-class PedestrianDetector:
-    def __init__(self, device, confidence):
-        weights = SSDLite320_MobileNet_V3_Large_Weights.DEFAULT
-        self.model = ssdlite320_mobilenet_v3_large(weights=weights).to(device).eval()
-        self.prepare = weights.transforms()
-        self.person = weights.meta["categories"].index("person")
-        self.device = device
-        self.confidence = confidence
-
-    @torch.inference_mode()
-    def __call__(self, image):
-        output = self.model([self.prepare(image).to(self.device)])[0]
-        keep = (output["labels"] == self.person) & (output["scores"] >= self.confidence)
-        boxes = output["boxes"][keep].cpu().tolist()
-        scores = output["scores"][keep].cpu().tolist()
-        for (x1, y1, x2, y2), score in zip(boxes, scores):
-            box = (max(0, int(x1)), max(0, int(y1)), min(image.width, int(x2)), min(image.height, int(y2)))
-            if box[2] - box[0] >= 16 and box[3] - box[1] >= 28:
-                yield box, score
 
 
 def extract(video, detector, fps, finish):
@@ -196,8 +174,6 @@ class VideoIndexer:
                     "start": start.isoformat(), "tracks": []}
         if recording_id is not None:
             manifest["recording_id"] = recording_id
-        else:
-            manifest["inference"] = {key: self.encoder.info[key] for key in ("backend", "device", "device_name")}
 
         with TemporaryDirectory(dir=output.parent) as directory:
             temporary = Path(directory)
@@ -224,6 +200,8 @@ class VideoIndexer:
                     ready.append((row, image_path))
 
             manifest["duration"] = extract(video, self.detector, self.fps, finish)
+            if recording_id is None:
+                manifest["inference"] = {key: self.encoder.info[key] for key in ("backend", "device", "device_name")}
             ready.sort(key=lambda item: item[0]["start"])
             package = temporary / "index.zip"
             with ZipFile(package, "w", compression=ZIP_DEFLATED) as archive:

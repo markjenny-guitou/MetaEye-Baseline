@@ -1,5 +1,6 @@
 """Publish closed recordings first and compute ReID features independently."""
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
+import sqlite3
 import sys
 from threading import Event
 from time import monotonic, time
@@ -9,6 +10,28 @@ from metaeye.trajectory_schema import Bundle
 from webapp.trajectory_store import ensure_local_camera, import_index, trajectory_db
 from .evidence import archive_frames
 from .reindex import reindex_bundle
+from .sessions import RecordingSessions
+
+
+@contextmanager
+def report_detector(queue, segment, detector):
+    def report():
+        device = str(detector.device)
+        reason = detector.fallback_reason
+        message = f"{segment.camera} {segment.id} 行人检测设备 {device.upper()}"
+        print(f"{message}。{reason}" if reason else message, file=sys.stderr, flush=True)
+        try:
+            RecordingSessions(queue).record_detector(segment, device, reason)
+        except (sqlite3.Error, OSError):
+            print(f"{segment.camera} {segment.id} 检测设备状态暂未保存。", file=sys.stderr, flush=True)
+
+    previous = detector.on_device_change
+    detector.on_device_change = report
+    try:
+        report()
+        yield
+    finally:
+        detector.on_device_change = previous
 
 
 def process_segment(queue, workspace, indexer, segment):
@@ -22,8 +45,9 @@ def process_segment(queue, workspace, indexer, segment):
             JOIN bundles b ON b.id=m.bundle WHERE m.recording=?""", (segment.id,)).fetchone()
     if result is None:
         if not package.is_file():
-            indexer.build(segment.path, package, camera=segment.camera, modality=segment.modality,
-                          start=segment.start, recording_id=segment.id)
+            with report_detector(queue, segment, indexer.detector):
+                indexer.build(segment.path, package, camera=segment.camera, modality=segment.modality,
+                              start=segment.start, recording_id=segment.id)
         with ZipFile(package) as archive:
             manifest = Bundle.model_validate_json(archive.read("manifest.json"))
         if manifest.recording_id != segment.id or manifest.version != 3:
