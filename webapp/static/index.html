@@ -11,13 +11,13 @@
   <link rel="stylesheet" href="/static/team.css?v=0.4.1">
   <link rel="stylesheet" href="/static/trajectory.css?v=0.5.0">
   <script src="/static/team.js?v=0.4.1" defer></script>
-  <script src="/static/trajectory.js?v=0.8.0" defer></script>
-  <script src="/static/camera-gallery.js?v=0.8.0" defer></script>
+  <script src="/static/trajectory.js?v=0.10.0" defer></script>
+  <script src="/static/camera-gallery.js?v=0.10.0" defer></script>
   <script src="/static/reid-device.js?v=0.9.0" defer></script>
   <script src="/static/capture-settings.js?v=1" defer></script>
   <script src="/static/collection.js?v=0.9.0" defer></script>
   <script src="/static/retention.js?v=0.8.0" defer></script>
-  <script src="/static/app.js?v=0.9.0" defer></script>
+  <script src="/static/app.js?v=0.10.0" defer></script>
 </head>
 <body>
   <a class="skip" href="#workspace">跳到工作区</a>
@@ -86,12 +86,12 @@
     </section>
 
     <section id="page-devices" data-page="devices" aria-labelledby="devices-title" hidden>
-      <div class="page-heading"><div><h1 id="devices-title">设备接入与行人选取</h1><p>开始采集后，后台按机位录像、保存行人图。也可单独预览画面并手动截图。</p></div></div>
+      <div class="page-heading"><h1 id="devices-title">设备接入与行人选取</h1></div>
       <div class="device-workspace">
-        <div class="capture-pane"><div class="section-line"><h2 id="capture-title">设备画面</h2><span class="tag" id="camera-state">未连接</span></div>
+        <div class="capture-pane"><div class="section-line"><h2 id="capture-title">设备画面</h2><span class="tag" id="camera-state" role="status">预览未连接</span></div>
           <p id="preview-source" class="help" aria-live="polite" hidden></p>
-          <div class="capture-stage" id="capture-stage"><video id="camera-video" poster="/static/camera-idle.svg" autoplay playsinline muted hidden></video><canvas id="network-preview" aria-label="网络摄像头实时画面" hidden></canvas><img id="capture-image" src="/static/mark.svg" alt="待框选的摄像头截图或本地图片" hidden><div id="capture-placeholder" class="empty"><svg class="large-icon" aria-hidden="true"><use href="#i-camera"/></svg><h3>等待设备连接</h3><p>连接后显示实时画面。<br>也可以导入一张场景图片练习框选。</p></div><div id="crop-rectangle" hidden></div></div>
-          <div class="capture-toolbar"><p id="crop-help">截图后，在画面上拖动框选完整行人。</p><button class="text-button" id="reset-crop" disabled>恢复全图</button></div>
+          <div class="capture-stage" id="capture-stage"><video id="camera-video" poster="/static/camera-idle.svg" autoplay playsinline muted hidden></video><canvas id="network-preview" aria-label="网络摄像头实时画面" hidden></canvas><img id="capture-image" src="/static/mark.svg" alt="待框选的摄像头截图或本地图片" hidden><div id="capture-placeholder" class="empty" aria-hidden="true"><svg class="large-icon"><use href="#i-camera"/></svg></div><div id="crop-rectangle" hidden></div></div>
+          <div class="capture-toolbar" id="crop-tools" hidden><p id="crop-help"></p><button class="text-button" id="reset-crop" disabled>恢复全图</button></div>
         </div>
         <aside class="device-settings"><h2>采集配置</h2>
           <label for="camera-type">摄像头类型</label><select id="camera-type"><option value="network">网络摄像头（网线 / RTSP）</option><option value="local">内置或 USB 摄像头</option></select>
@@ -107,7 +107,7 @@
             <label for="camera-password">设备密码</label><input id="camera-password" type="password" placeholder="摄像头管理页的登录密码" autocomplete="off" maxlength="256">
           </div>
           <div id="local-fields" hidden><label for="camera-select">本机视频设备</label><select id="camera-select"><option value="">连接时选择默认设备</option></select></div>
-          <label for="camera-modality">设备真实成像模态</label><select id="camera-modality"><option value="visible">可见光</option><option value="thermal">红外（需真实红外设备）</option></select><label for="camera-label">设备名称</label><input id="camera-label" value="网络摄像头" maxlength="80">
+          <label for="camera-modality">成像类型</label><select id="camera-modality"><option value="visible">可见光</option><option value="thermal">热红外</option></select><label for="camera-label">设备名称</label><input id="camera-label" value="网络摄像头" maxlength="80">
           <div class="two-actions"><button class="button primary" id="connect-camera">开始网络预览</button><button class="button quiet" id="stop-camera" disabled>停止预览</button></div>
           <section id="collection-controls" hidden aria-labelledby="collection-title">
             <div class="rule"></div><h3 id="collection-title">录像采集与自动建库</h3>
@@ -125,7 +125,7 @@
                     <label>最小框宽（画面宽度 %）<input name="min_width_ratio" type="number" min="0" max="100" step="any" required></label>
                     <label>最小框高（画面高度 %）<input name="min_height_ratio" type="number" min="0" max="100" step="any" required></label>
                   </div>
-                  <p class="help">设为 0 可关闭对应尺寸过滤。保存后，共享建库进程从下一段录像起使用新设置；命令行显式参数优先。</p>
+                  <p class="help">最小宽高设为 0 可关闭对应过滤。保存后从下一段录像生效。</p>
                   <button type="submit" class="button quiet">保存建库设置</button>
                 </fieldset>
               </form>
@@ -143,8 +143,8 @@
           <button class="button quiet wide" id="take-snapshot" disabled><svg class="icon" aria-hidden="true"><use href="#i-camera"/></svg>截取当前画面</button>
           <button class="button quiet wide" id="resume-preview" hidden>返回实时预览</button>
           <button class="text-button" id="import-scene">导入本地图片进行框选</button><input id="scene-file" type="file" accept="image/png,image/jpeg,image/bmp,image/webp" hidden>
-          <div class="rule"></div><h3>行人选取</h3><p class="help">当前采用手动框选。请保留完整人体，尽量减少背景与其他行人。</p>
-          <button class="button primary wide" id="capture-query" disabled>将选区用于查询</button><button class="button quiet wide" id="capture-gallery" disabled>将选区加入本地图库</button><p id="device-message" class="help" aria-live="polite">填写设备账号后连接，画面在本机预览。</p>
+          <div class="rule"></div><h3>行人选取</h3>
+          <button class="button primary wide" id="capture-query" disabled>将选区用于查询</button><button class="button quiet wide" id="capture-gallery" disabled>将选区加入本地图库</button><p id="device-message" class="help" aria-live="polite"></p>
           <a class="text-button" id="saved-capture-link" target="_blank" rel="noopener" hidden>在图库查看刚保存的图 ↗</a>
         </aside>
       </div>
@@ -158,19 +158,18 @@
         <button class="button quiet" type="submit" disabled>保存保留时间</button>
         <span id="retention-message" class="help" role="status"></span>
       </form>
-      <div class="notes-grid"><div><h3>成像类型</h3><p>按设备实际成像方式选择模态。红外补光与热成像设备应分别验证。</p></div><div><h3>网络摄像头</h3><p>按设备说明选择 RTSP 通道或填写取流路径。若无画面，请核对设备是否启用 RTSP，以及当前账号能否读取该通道。</p></div></div>
     </section>
 
     <section id="page-gallery" data-page="gallery" aria-labelledby="gallery-title" hidden>
       <div class="page-heading"><div><h1 id="gallery-title">行人图库</h1></div><button class="button primary" id="gallery-upload" hidden><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>添加本地行人图</button><input id="gallery-file" type="file" accept="image/png,image/jpeg,image/bmp,image/webp" hidden></div>
       <section id="camera-overview" class="camera-gallery-overview" aria-labelledby="camera-gallery-title">
-        <div class="camera-overview-heading"><h2 id="camera-gallery-title">摄像头录像图库</h2><button class="text-button" type="button" id="gallery-refresh">刷新</button></div>
+        <div class="camera-overview-heading"><h2 id="camera-gallery-title">入库统计</h2><button class="text-button" type="button" id="gallery-refresh">刷新</button></div>
         <dl class="camera-gallery-stats">
-          <div class="camera-total"><dt>累计行人代表图</dt><dd id="camera-tracklets">—</dd></div>
+          <div class="camera-total"><dt>累计入库</dt><dd id="camera-tracklets">—</dd></div>
           <div><dt>已建库录像段</dt><dd id="camera-recordings">—</dd></div>
           <div><dt>最近代表图拍摄时间</dt><dd id="camera-latest">—</dd></div>
         </dl>
-        <div class="camera-overview-foot"><span id="camera-gallery-queue" class="help"></span><a class="text-button" href="#trajectory">按时间检索录像</a></div>
+        <div class="camera-overview-foot"><span id="camera-gallery-queue" class="help" role="status" hidden></span><a class="text-button" href="#trajectory">按时间检索录像</a></div>
       </section>
       <div class="filter-bar">
         <label>图像来源<select id="gallery-source"><option value="camera">摄像头录像图库</option><option value="local">本地手动图库</option><option value="regdb">RegDB 公开测试图库</option></select></label>
@@ -180,7 +179,7 @@
         <span class="muted" id="gallery-summary">读取图库…</span>
       </div>
       <div id="camera-feed-head" class="camera-feed-head">
-        <div><h2>入库时间线</h2><p class="help">新图排在最前，卡片显示代表帧的本地拍摄时间。</p></div>
+        <div><h2>最新入库</h2></div>
         <div class="camera-feed-actions"><span id="camera-gallery-status" class="help" role="status">正在读取…</span><button type="button" class="text-button" id="camera-feed-latest" hidden>回到最新</button></div>
       </div>
       <div id="gallery-grid" class="gallery-grid" aria-live="off"></div>
@@ -188,8 +187,13 @@
     </section>
 
     <section id="page-trajectory" data-page="trajectory" aria-labelledby="trajectory-title" hidden>
-      <div class="page-heading"><div><h1 id="trajectory-title">多摄像头轨迹回溯</h1><p>用一张行人图检索已建库的录像片段，在平面图上核对经过的机位。</p></div><a class="button quiet" href="?gsource=camera#gallery" data-browse="camera">查看摄像头最新入库</a></div>
-      <p class="notice" id="tr-banner" role="status">正在读取轨迹工作区…</p>
+      <div class="page-heading"><div><h1 id="trajectory-title">多摄像头轨迹回溯</h1></div><a class="button quiet" href="?gsource=camera#gallery" data-browse="camera">查看摄像头最新入库</a></div>
+      <div class="section-line">
+        <p class="help"><span id="tr-overview" role="status">正在读取录像…</span><span id="tr-queue" role="status"></span></p>
+        <button type="button" class="text-button" id="tr-refresh">刷新</button>
+      </div>
+      <div id="tr-capture-errors"></div>
+      <p id="tr-banner" role="status"></p>
       <div class="tr-workspace">
         <form class="tr-card tr-controls" id="tr-search">
           <h2>查询条件</h2>
@@ -209,20 +213,21 @@
             <label for="tr-scope">搜索范围</label><select id="tr-scope" name="scope"><option value="all">两种模态</option><option value="cross">仅另一种模态</option></select>
             <label for="tr-threshold">最低相似度</label><input id="tr-threshold" name="threshold" type="number" value="0.55" min="0" max="1" step="0.01" required>
           </details>
-          <button class="button primary wide" type="submit">生成候选轨迹</button>
-          <label for="tr-history">本账号最近查询</label><select id="tr-history"><option value="">选择历史任务</option></select>
+          <button class="button primary wide" type="submit">查找出现记录</button>
+          <label for="tr-history">最近查询</label><select id="tr-history"><option value="">选择历史任务</option></select>
         </form>
         <div class="tr-card tr-map-card">
-          <div class="section-line"><h2>机位与路线</h2><span class="muted">虚线表示镜头间推测路段</span></div>
+          <div class="section-line"><h2>机位与路线</h2><span id="tr-map-legend" class="muted" hidden>虚线表示镜头间推测路段</span></div>
           <div class="tr-map" id="tr-map">
             <img id="tr-plan" alt="场地平面图" hidden>
             <div id="tr-map-empty" class="tr-map-empty"><p>上传场地平面图后可标注摄像头。</p></div>
             <canvas id="tr-lines" aria-hidden="true"></canvas>
             <div id="tr-pins" class="tr-pins" aria-label="机位标记"></div>
           </div>
-          <p id="tr-point-help" class="help" role="status">可在下方配置机位。点击地图可取点。</p>
+          <p id="tr-point-help" class="help" role="status" hidden></p>
           <div class="tr-query-preview" id="tr-query-preview" hidden><p class="help">以下结果对应的查询图</p><img id="tr-query-image" alt="此次结果对应的查询图"></div>
-          <div id="tr-result" class="tr-results" aria-live="polite"><p class="muted">运行查询后显示候选机位、时间和证据图。</p></div>
+          <p id="tr-result-summary" class="muted" role="status"></p>
+          <div id="tr-result" class="tr-results"></div>
         </div>
       </div>
       <details class="tr-card tr-setup" id="tr-setup">

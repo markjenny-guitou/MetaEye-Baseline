@@ -66,18 +66,27 @@ def create_router(workspace, available_models, encode=None, *, encode_with_info=
 
     @router.get("/setup")
     def setup():
-        with db() as connection:
-            connection.execute("BEGIN")
-            cameras = [dict(row) for row in connection.execute("SELECT * FROM cameras ORDER BY id")]
-            links = [dict(row) for row in connection.execute("SELECT * FROM links ORDER BY source,target")]
-            inventory = recording_page(connection, 1)
-            plan = bool(connection.execute("SELECT 1 FROM plan WHERE id=1").fetchone())
         choices = []
         for entry in options():
             hashes = artifact_hashes(entry)
             downloads = list(export_files(entry))
             choices.append({"id": entry["id"], "name": entry["name"], "stage": entry["stage"],
                             "sha256": next(iter(hashes), None), "artifact_hashes": hashes, "downloads": downloads})
+        versions = sorted({sha for model in choices for sha in model["artifact_hashes"]})
+        with db() as connection:
+            connection.execute("BEGIN")
+            cameras = [dict(row) for row in connection.execute("SELECT * FROM cameras ORDER BY id")]
+            links = [dict(row) for row in connection.execute("SELECT * FROM links ORDER BY source,target")]
+            inventory = recording_page(connection, 1)
+            plan = bool(connection.execute("SELECT 1 FROM plan WHERE id=1").fetchone())
+            # A bundle version is published together with its track features.
+            # Count nonempty recordings once across all matching artifacts.
+            inventory["searchable_total"] = 0
+            if versions:
+                slots = ",".join("?" for _ in versions)
+                inventory["searchable_total"] = connection.execute(
+                    f"SELECT COUNT(DISTINCT id) FROM bundle_versions WHERE tracks > 0 AND model IN ({slots})",
+                    versions).fetchone()[0]
         return {"cameras": cameras, "links": links, **inventory, "plan": plan, "models": choices}
 
     @router.get("/bundles")

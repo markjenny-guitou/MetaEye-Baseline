@@ -391,6 +391,7 @@ async function connectCamera() {
   stopCamera();
   hideCapture();
   const attempt = cameraAttempt;
+  $('device-message').textContent = '';
   $('connect-camera').disabled = true;
   $('stop-camera').disabled = false;
   try {
@@ -400,15 +401,14 @@ async function connectCamera() {
     if (attempt !== cameraAttempt) return;
     stopCamera();
     $('device-message').textContent = error.message;
-    throw error;
   } finally {
     if (attempt === cameraAttempt) $('connect-camera').disabled = Boolean(networkPreview || state.stream);
   }
 }
 
 async function connectLocalCamera(attempt) {
-  if (!navigator.mediaDevices?.getUserMedia) throw new Error('当前浏览器无法访问摄像头，请使用本机 Chrome 或 Edge 打开 http://127.0.0.1:8765。');
-  $('device-message').textContent = '正在请求设备访问权限…';
+  if (!navigator.mediaDevices?.getUserMedia) throw new Error('当前浏览器无法访问摄像头，请在本机 Chrome 或 Edge 打开工作台的本机地址。');
+  $('camera-state').textContent = '预览等待设备授权';
   try {
     const id = $('camera-select').value;
     const stream = await navigator.mediaDevices.getUserMedia({video: id ? {deviceId: {exact: id}} : {width: {ideal: 1280}, height: {ideal: 720}}, audio: false});
@@ -437,19 +437,20 @@ function showLivePreview(network) {
   $('capture-image').hidden = true;
   $('crop-rectangle').hidden = true;
   $('capture-placeholder').hidden = true;
-  $('camera-state').textContent = '实时预览';
-  $('capture-title').textContent = '设备实时画面';
+  $('camera-state').textContent = '预览已连接';
+  $('capture-title').textContent = '实时画面';
   const trackLabel = state.stream?.getVideoTracks()[0]?.label;
   const source = network ? networkPreview.source : (trackLabel ? `本机摄像头 ${trackLabel}` : '本机摄像头');
   setPreviewSource(`画面来源：${source}`);
-  $('crop-help').textContent = '截图后，在画面上拖动框选完整行人。';
+  $('crop-tools').hidden = true;
+  $('saved-capture-link').hidden = true;
   $('take-snapshot').disabled = false;
   $('resume-preview').hidden = true;
   $('stop-camera').disabled = false;
   $('capture-query').disabled = true;
   $('capture-gallery').disabled = true;
   $('reset-crop').disabled = true;
-  $('device-message').textContent = '点击“截取当前画面”后框选行人。';
+  $('device-message').textContent = '';
 }
 
 function closeNetworkPreview(id) {
@@ -480,9 +481,8 @@ async function connectNetworkCamera(attempt) {
   // The source label follows a screenshot into the gallery. Keep custom paths and query strings private.
   const stream = connection.channel ? '码流 ' + connection.channel : '自定义码流';
   const source = `网络摄像头 ${connection.address}:${connection.port} / ${stream}`;
-  $('camera-state').textContent = '正在连接';
+  $('camera-state').textContent = '预览等待首帧';
   setPreviewSource(`连接目标：${source}`);
-  $('device-message').textContent = '正在连接摄像头并等待第一帧…';
   const body = JSON.stringify({...connection, password: passwordField.value});
   passwordField.value = '';
   const {id} = await api('/api/network-camera', {method: 'POST', headers: {'Content-Type': 'application/json'}, body});
@@ -497,7 +497,7 @@ async function pollNetworkCamera(preview) {
     const response = await fetch(`/api/network-camera/${preview.id}/frame?after=${preview.frame}`, {cache: 'no-store'});
     if (networkPreview !== preview) return;
     if (response.status === 204) {
-      if (performance.now() - preview.lastFrameAt > 16000) throw new Error('等待摄像头画面超时，请检查设备或切换码流。');
+      if (performance.now() - preview.lastFrameAt > 16000) throw new Error('等待摄像头画面超时，请核对设备是否启用 RTSP，以及当前账号能否读取所选码流。');
     } else if (!response.ok) {
       const error = await response.json().catch(() => ({}));
       throw new Error(typeof error.detail === 'string' ? error.detail : '视频连接已中断，请重新连接。');
@@ -520,7 +520,6 @@ async function pollNetworkCamera(preview) {
     if (networkPreview !== preview) return;
     stopCamera();
     $('device-message').textContent = error.message;
-    toast(error.message);
   }
 }
 
@@ -540,13 +539,8 @@ function stopCamera() {
   $('take-snapshot').disabled = true;
   $('stop-camera').disabled = true;
   $('connect-camera').disabled = false;
-  const hasVisibleSnapshot = Boolean(state.snapshot && !$('capture-image').hidden);
-  if (hasVisibleSnapshot) {
-    $('camera-state').textContent = '截图已保留';
-  } else {
-    $('camera-state').textContent = '未连接';
-    hideCapture();
-  }
+  $('camera-state').textContent = '预览未连接';
+  if (!state.snapshot || $('capture-image').hidden) hideCapture();
 }
 
 function setPreviewSource(message) {
@@ -555,6 +549,8 @@ function setPreviewSource(message) {
 }
 
 function hideCapture() {
+  $('crop-tools').hidden = true;
+  $('saved-capture-link').hidden = true;
   $('capture-image').hidden = true;
   $('crop-rectangle').hidden = true;
   $('capture-placeholder').hidden = false;
@@ -568,7 +564,6 @@ function hideCapture() {
 function changeCameraType() {
   stopCamera();
   hideCapture();
-  $('camera-state').textContent = '未连接';
   const network = $('camera-type').value === 'network';
   $('network-fields').hidden = !network;
   $('local-fields').hidden = network;
@@ -578,7 +573,7 @@ function changeCameraType() {
   }
   $('camera-password').value = '';
   $('connect-camera').textContent = network ? '开始网络预览' : '开始本机预览';
-  $('device-message').textContent = network ? '填写设备账号后连接，画面在本机预览。' : '浏览器将请求本机摄像头权限。';
+  $('device-message').textContent = '';
 }
 
 async function showSnapshot(url, label, source = '导入的本地图片', capturedAt = null, timeSource = null) {
@@ -600,7 +595,8 @@ async function showSnapshot(url, label, source = '导入的本地图片', captur
   $('reset-crop').disabled = false;
   $('capture-title').textContent = '截图与行人选区';
   setPreviewSource(`截图来源：${source}${capturedAt ? ' · 画面时间 ' + formatTime(capturedAt) : ''}`);
-  $('crop-help').textContent = '拖动框选完整行人；未框选时使用全图。';
+  $('crop-help').textContent = '框选一名行人，未框选时使用全图。';
+  $('crop-tools').hidden = false;
 }
 
 async function snapshotCamera() {
@@ -612,8 +608,7 @@ async function snapshotCamera() {
     if (networkPreview === preview) {
       $('network-preview').hidden = true;
       $('resume-preview').hidden = false;
-      $('camera-state').textContent = '截图已就绪';
-      $('device-message').textContent = '可框选截图中的行人，或返回实时预览。';
+      $('device-message').textContent = '';
     }
     return;
   }
@@ -626,7 +621,7 @@ async function snapshotCamera() {
   const localSource = state.stream.getVideoTracks()[0]?.label || '本机摄像头';
   await showSnapshot(canvas.toDataURL('image/png'), $('camera-label').value || '摄像头截图', localSource, capturedAt, 'browser_snapshot');
   stopCamera();
-  $('camera-state').textContent = '截图已就绪 / 设备已释放';
+  $('device-message').textContent = '本机摄像头已释放。';
 }
 
 function fittedImageRect() {
@@ -694,8 +689,7 @@ async function useCapture(gallery) {
       const link = $('saved-capture-link');
       link.href = '?' + new URLSearchParams({gsource: 'local', gmod: item.modality, saved: item.id}) + '#gallery';
       link.hidden = false;
-      $('device-message').textContent = `已将这张${names[item.modality]}选区保存到手动图库。`;
-      toast('已加入本地手动图库。');
+      $('device-message').textContent = `已保存到手动图库（${names[item.modality]}）。`;
     } else { await setQuery(item); location.hash = 'search'; toast('行人选区已设为查询图。目标图库请按需要选择。'); }
   } finally {
     $('capture-query').disabled = $('capture-image').hidden;
@@ -813,14 +807,14 @@ $('camera-password').addEventListener('keydown', (event) => {
 $('connect-camera').addEventListener('click', guarded(connectCamera));
 $('stop-camera').addEventListener('click', () => {
   stopCamera();
-  $('device-message').textContent = '摄像头已断开。';
+  $('device-message').textContent = '';
 });
 $('resume-preview').addEventListener('click', () => {
   if (networkPreview?.frame) showLivePreview(true);
 });
 $('take-snapshot').addEventListener('click', guarded(snapshotCamera));
 $('import-scene').addEventListener('click', () => $('scene-file').click());
-$('scene-file').addEventListener('change', guarded(async (event) => { const file = event.target.files[0]; if (!file) return; let url; try { if (file.size > 12 * 1024 * 1024) throw new Error('图片超过 12 MB，请压缩后重试。'); stopCamera(); url = URL.createObjectURL(file); await showSnapshot(url, file.name); $('camera-state').textContent = '本地场景图片'; } finally { event.target.value = ''; if (url) URL.revokeObjectURL(url); } }));
+$('scene-file').addEventListener('change', guarded(async (event) => { const file = event.target.files[0]; if (!file) return; let url; try { if (file.size > 12 * 1024 * 1024) throw new Error('图片超过 12 MB，请压缩后重试。'); stopCamera(); url = URL.createObjectURL(file); await showSnapshot(url, file.name); $('device-message').textContent = ''; } finally { event.target.value = ''; if (url) URL.revokeObjectURL(url); } }));
 $('reset-crop').addEventListener('click', () => { state.crop = null; $('crop-rectangle').hidden = true; $('crop-help').textContent = '当前使用全图，可以重新拖动框选行人。'; });
 $('capture-query').addEventListener('click', guarded(() => useCapture(false)));
 $('capture-gallery').addEventListener('click', guarded(() => useCapture(true)));

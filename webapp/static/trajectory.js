@@ -21,8 +21,9 @@ window.MetaEyeTrajectory = (() => {
     el('tr-history').value = '';
     el('tr-query-image').removeAttribute('src');
     el('tr-query-preview').hidden = true;
-    el('tr-result').replaceChildren(element('p', '运行查询后显示候选机位、时间和证据图。', 'muted'));
-    message('请选择查询图和时段，再生成候选轨迹。');
+    el('tr-result-summary').textContent = '';
+    el('tr-result').replaceChildren();
+    message('');
     map();
     return queryRevision;
   }
@@ -105,6 +106,7 @@ window.MetaEyeTrajectory = (() => {
   function message(value, error = false) {
     const node = el('tr-banner');
     node.textContent = value;
+    node.classList.toggle('notice', Boolean(value));
     node.classList.toggle('error', error);
   }
 
@@ -129,6 +131,7 @@ window.MetaEyeTrajectory = (() => {
     const ratio = window.devicePixelRatio || 1;
     canvas.width = width * ratio;
     canvas.height = height * ratio;
+    if (!setup.plan) return;
     const context = canvas.getContext('2d');
     context.scale(ratio, ratio);
     context.strokeStyle = '#d17b08';
@@ -157,6 +160,7 @@ window.MetaEyeTrajectory = (() => {
 
   function map() {
     const pins = el('tr-pins');
+    el('tr-map-legend').hidden = !setup.plan || !current?.route_edges?.length;
     const active = current && findTrack(current, selectedTrack);
     pins.replaceChildren(...(setup.plan ? setup.cameras : []).map((camera) => {
       const button = element('button', camera.id, 'tr-pin');
@@ -182,6 +186,9 @@ window.MetaEyeTrajectory = (() => {
     const plan = el('tr-plan');
     plan.hidden = !setup.plan;
     el('tr-map-empty').hidden = setup.plan;
+    const hint = el('tr-point-help');
+    hint.hidden = !setup.plan;
+    hint.textContent = setup.plan ? '点击地图设置机位。' : '';
     if (setup.plan && (reload || !plan.getAttribute('src'))) plan.src = base + '/plan?v=' + Date.now();
     map();
   }
@@ -257,9 +264,14 @@ window.MetaEyeTrajectory = (() => {
     displayRecordings(setup);
 
     setPlan(reloadMap);
-    if (!setup.models.length) message('当前未接入轨迹检索模型，请先登记建库使用的模型产物。');
-    else if (!setup.bundle_total) message('等待首段录像入库，也可以手动导入已生成的索引包。');
-    else message('已建库 ' + setup.bundle_total + ' 段录像，选择查询图与时间范围开始检索。');
+    let overview;
+    if (!setup.models.length) overview = '请先登记建库使用的人物比对模型。';
+    else if (!setup.bundle_total) overview = '等待首段录像入库，或在下方导入录像索引。';
+    else if (setup.searchable_total === 0) overview = '暂无可查录像。请核对录像索引是否有与现有模型匹配的行人特征。';
+    else if (Number.isInteger(setup.searchable_total)) {
+      overview = '可查录像 ' + setup.searchable_total + ' 段' + (setup.models.length > 1 ? '（全部就绪模型）' : '');
+    } else overview = '已入库录像 ' + setup.bundle_total + ' 段';
+    el('tr-overview').textContent = overview;
   }
 
   async function history() {
@@ -363,9 +375,10 @@ window.MetaEyeTrajectory = (() => {
     el('tr-query-preview').hidden = false;
     el('tr-query-image').src = base + '/queries/' + result.id + '/image';
     const panel = el('tr-result');
-    panel.replaceChildren(element('p', '已比对 ' + result.searched + ' 个行人片段，' +
-      result.matched + ' 个达到阈值。', 'muted'));
-    panel.prepend(element('p', '本次查询时段　' + format(result.start) + ' 至 ' + format(result.end), 'help'));
+    const summary = el('tr-result-summary');
+    const counts = '已比对 ' + result.searched + ' 个行人片段，' + result.matched + ' 个达到阈值。';
+    if (summary.textContent !== counts) summary.textContent = counts;
+    panel.replaceChildren(element('p', '本次查询时段　' + format(result.start) + ' 至 ' + format(result.end), 'help'));
     if (result.retained < result.matched) {
       panel.append(element('p', '这条旧查询保存了其中 ' + result.retained +
         ' 个候选。重新查询可复核当前图库内的全部匹配。', 'help'));
@@ -398,10 +411,8 @@ window.MetaEyeTrajectory = (() => {
         row.append(button);
         timeline.append(row);
       }
-      panel.append(element('h3', result.route_total > 1 ? '本次查询的可能经过顺序' : '本次查询的单点路线'),
-        timeline, element('p', result.route_total > 1
-          ? '虚线表示根据机位通行时间推断的连接。请逐一核对截图。'
-          : '要串联更多机位，请核对相邻机位和通行时间配置。', 'help'));
+      panel.append(element('h3', result.route_total > 1 ? '可能经过顺序' : '单点路线'), timeline);
+      if (result.route_total === 1) panel.append(element('p', '要串联更多机位，请核对相邻机位和通行时间配置。', 'help'));
       if (result.route_total > result.page_size) panel.append(pager(result.route_page, result.route_total,
         result.page_size, '路线', page => changePage(result, {route_page: page})));
     } else if (result.coverage_count) {
@@ -477,22 +488,13 @@ window.MetaEyeTrajectory = (() => {
   }
 
   async function captureStatus() {
-    const box = el('tr-capture-status');
     const data = await api(base + '/capture-status');
+    const box = el('tr-capture-errors');
     box.replaceChildren();
-    if (!data.registered) return;
-    const latest = data.latest_completed_start ? format(data.latest_completed_start) : '暂无';
-    const status = element('p', '本机录像 · 录制中 ' + data.recording + ' 段 · 待处理 ' + data.pending +
-      ' 段 · 处理中 ' + data.processing + ' 段 · 已完成 ' + data.completed + ' 段 · 失败 ' + data.failed +
-      ' 段 · 中断 ' + data.incomplete + ' 段。最近已入库录像的开始时间 ' + latest, 'help');
-    const reload = element('button', '刷新采集状态', 'text-button');
-    reload.type = 'button';
-    reload.addEventListener('click', async () => {
-      reload.disabled = true;
-      try { await Promise.all([captureStatus(), refresh()]); }
-      catch (error) { message(error.message, true); reload.disabled = false; }
-    });
-    box.append(status, reload);
+    const states = [['recording', '录制中'], ['pending', '待处理'], ['processing', '处理中'],
+      ['failed', '失败'], ['incomplete', '中断']];
+    const counts = states.filter(([key]) => data[key] > 0).map(([key, label]) => label + ' ' + data[key] + ' 段');
+    el('tr-queue').textContent = counts.length ? ' · 本机采集　' + counts.join('、') : '';
     if (data.recent_errors?.length) {
       const errors = element('details');
       errors.append(element('summary', '最近失败或中断的录像'));
@@ -505,9 +507,14 @@ window.MetaEyeTrajectory = (() => {
   }
 
   function bind() {
-    const status = element('div');
-    status.id = 'tr-capture-status';
-    el('tr-banner').after(status);
+    const reload = el('tr-refresh');
+    reload.addEventListener('click', async () => {
+      reload.disabled = true;
+      if (el('tr-banner').classList.contains('error')) message('');
+      try { await Promise.all([captureStatus(), refresh()]); }
+      catch (error) { message(error.message, true); }
+      finally { reload.disabled = false; }
+    });
     el('tr-window').addEventListener('change', updateWindow);
     for (const id of ['tr-window', 'tr-start', 'tr-end', 'tr-scope', 'tr-threshold', 'tr-model', 'tr-device', 'tr-modality']) {
       el(id).addEventListener('change', resetResult);
@@ -528,16 +535,16 @@ window.MetaEyeTrajectory = (() => {
       data.set('end', end.toISOString());
       const revision = resetResult();
       try {
+        message('正在检索已建库片段…');
         data.set('device', await window.MetaEyeDevice.requestDevice('tr', data.get('model')));
         if (revision !== queryRevision) return;
-        message('正在检索已建库片段…');
         const result = await api(base + '/search', {method: 'POST', body: data});
         if (revision !== queryRevision) return;
+        message('');
         render(result);
         await history();
         if (revision !== queryRevision) return;
         el('tr-history').value = result.id;
-        message('查询完成。可选择候选查看证据并人工复核。');
       } catch (error) {
         if (revision === queryRevision) throw error;
       }
@@ -546,7 +553,7 @@ window.MetaEyeTrajectory = (() => {
       await api(base + '/plan', {method: 'POST', body: data});
       await refresh(true);
       node.reset();
-      message('平面图已保存。点击图中位置可填写摄像头坐标。');
+      message('平面图已保存。');
     });
     form('tr-camera-form', async (data) => {
       await send('/cameras', {...Object.fromEntries(data),
@@ -576,7 +583,7 @@ window.MetaEyeTrajectory = (() => {
       event.target.value = id;
       try {
         const result = await api(base + '/queries/' + encodeURIComponent(id));
-        if (revision === queryRevision) { render(result); message('已打开历史查询。'); }
+        if (revision === queryRevision) render(result);
       } catch (error) { if (revision === queryRevision) message(error.message, true); }
     });
     el('tr-map').addEventListener('click', (event) => {

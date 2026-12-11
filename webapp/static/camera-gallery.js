@@ -51,7 +51,7 @@ function cameraTile(item, fresh) {
   image.loading = 'lazy';
   const time = document.createElement('time');
   time.dateTime = item.snapshot_at;
-  time.textContent = formatTime(item.snapshot_at);
+  time.textContent = '拍摄于 ' + formatTime(item.snapshot_at);
   const label = document.createElement('span');
   label.textContent = item.camera_name + ' · ' + names[item.modality];
   const status = document.createElement('span');
@@ -60,30 +60,38 @@ function cameraTile(item, fresh) {
   return tile;
 }
 
-function renderCameraTracks(data, previous) {
-  const grid = $('gallery-grid');
-  const pages = Math.max(1, Math.ceil(data.total / data.page_size));
-  if (data.page > pages) {
+function updateCameraPage(total, pageSize) {
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+  if (state.galleryPage > pages) {
     state.galleryPage = pages;
     loadGallery();
-    return;
+    return false;
   }
   state.galleryPages = pages;
-  $('gallery-summary').textContent = '当前筛选共 ' + data.total.toLocaleString() + ' 张代表图';
-  $('gallery-pagination').textContent = data.page + ' / ' + pages;
-  $('gallery-prev').disabled = data.page <= 1;
-  $('gallery-next').disabled = data.page >= pages;
-  if (!data.items.length) {
-    const heading = !data.summary.recordings ? '等待第一段录像建库' :
-      data.summary.tracklets ? '这个模态暂无代表图' : '录像已建库，尚无行人代表图';
-    const help = !data.summary.recordings ? '在采集电脑启动录制与建库，或在「轨迹回溯」导入录像索引。' :
-      data.summary.tracklets ? '选择「全部模态」查看已有图片。' : '一段录像检测到行人并形成轨迹后，代表图会自动出现在这里。';
-    if (grid.dataset.emptyState !== heading) {
-      grid.innerHTML = `<div class="empty"><h3>${heading}</h3><p>${help}</p></div>`;
-      grid.dataset.emptyState = heading;
-    }
-    return;
+  const label = $('camera-gallery-modality').value === 'all' ? '当前保留 ' : '符合条件 ';
+  updateCameraText('gallery-summary', label + total.toLocaleString() + ' 张');
+  updateCameraText('gallery-pagination', state.galleryPage + ' / ' + pages);
+  $('gallery-prev').disabled = state.galleryPage <= 1;
+  $('gallery-next').disabled = state.galleryPage >= pages;
+  return true;
+}
+
+function renderEmptyCameraGallery(summary, queue) {
+  const grid = $('gallery-grid');
+  const heading = summary.tracklets ? '当前模态没有行人代表图' :
+    summary.ingested ? '当前没有保留的行人代表图' : '尚无行人代表图';
+  const firstCapture = state.status?.local_collection && !summary.recordings && queue &&
+    !['recording', 'pending', 'processing', 'completed', 'failed', 'incomplete', 'expired'].some(key => queue[key] > 0);
+  const action = firstCapture ? '<a class="text-button" href="#devices">前往设备接入</a>' : '';
+  const markup = `<div class="empty"><h3>${heading}</h3>${action}</div>`;
+  if (grid.dataset.emptyState !== markup) {
+    grid.innerHTML = markup;
+    grid.dataset.emptyState = markup;
   }
+}
+
+function renderCameraTracks(data, previous) {
+  const grid = $('gallery-grid');
   delete grid.dataset.emptyState;
   // Only insert new tiles. Existing thumbnails and their click/focus state stay in place.
   const existing = new Map(Array.from(grid.children, node => [node.dataset.track, node]));
@@ -100,12 +108,11 @@ function renderCameraTracks(data, previous) {
 }
 
 function describeCaptureQueue(queue) {
-  if (!queue.registered) return '本机尚无录像队列';
   const counts = [
     ['录制中', queue.recording], ['待建库', queue.pending], ['建库中', queue.processing],
     ['处理失败', queue.failed], ['录制中断', queue.incomplete],
   ].filter(([, count]) => count > 0);
-  return counts.length ? counts.map(([label, count]) => label + ' ' + count + ' 段').join(' · ') : '本机录像队列空闲';
+  return counts.map(([label, count]) => label + ' ' + count + ' 段').join(' · ');
 }
 
 function updateCameraText(id, text) {
@@ -115,6 +122,9 @@ function updateCameraText(id, text) {
 
 function refreshCameraGallery(version) {
   let visiblePage;
+  let emptySummary;
+  let queue;
+  let firstPageRead;
   let nextQueueRead = 0;
   let announceUntil = 0;
   let running = false;
@@ -126,6 +136,12 @@ function refreshCameraGallery(version) {
   latest.hidden = state.galleryPage === 1;
   $('camera-gallery-status').textContent = '正在读取…';
   delete $('gallery-grid').dataset.emptyState;
+  function queueMessage(message) {
+    $('camera-gallery-queue').hidden = !message;
+    updateCameraText('camera-gallery-queue', message);
+    if (emptySummary) renderEmptyCameraGallery(emptySummary, queue);
+  }
+  queueMessage('');
 
   async function tick() {
     if (!onPage() || running) return;
@@ -133,9 +149,15 @@ function refreshCameraGallery(version) {
     clearTimeout(cameraGalleryTimer);
     if (Date.now() >= nextQueueRead) {
       nextQueueRead = Date.now() + 15000;
-      api('/api/trajectory/capture-status').then(queue => {
-        if (onPage()) updateCameraText('camera-gallery-queue', describeCaptureQueue(queue));
-      }).catch(() => { if (onPage()) updateCameraText('camera-gallery-queue', '录像队列暂时无法读取'); });
+      api('/api/trajectory/capture-status').then(result => {
+        if (!onPage()) return;
+        queue = result;
+        queueMessage(describeCaptureQueue(queue));
+      }).catch(() => {
+        if (!onPage()) return;
+        queue = null;
+        queueMessage('暂时无法读取本机录像队列');
+      });
     }
     try {
       const firstRead = !visiblePage;
@@ -146,7 +168,7 @@ function refreshCameraGallery(version) {
       const changed = firstRead || data.total !== visiblePage.total ||
         data.items[0]?.id !== visiblePage.items[0]?.id ||
         (!data.total && data.summary.recordings !== visiblePage.summary.recordings);
-      const refreshTiles = firstRead || live && (changed || featuresChanged) ||
+      const refreshTiles = firstRead || live && (changed || featuresChanged) || data.total < visiblePage.total ||
         featuresChanged && data.total === visiblePage.total;
       if (!firstRead && refreshTiles) {
         data = await read(state.galleryPage, 24);
@@ -155,28 +177,32 @@ function refreshCameraGallery(version) {
       updateCameraText('camera-tracklets', data.summary.ingested.toLocaleString() + ' 张');
       updateCameraText('camera-recordings', data.summary.recordings.toLocaleString() + ' 段');
       updateCameraText('camera-latest', data.summary.latest_at ? formatTime(data.summary.latest_at) : '暂无');
-      const added = firstRead ? 0 : data.total - visiblePage.total;
+      // The one-row poll supplies current counts while the historical page stays in place.
+      if (!updateCameraPage(data.total, visiblePage?.page_size || data.page_size)) return;
+      if (firstRead) firstPageRead = data;
+      const baseline = live && visiblePage ? visiblePage : firstPageRead;
+      const all = $('camera-gallery-modality').value === 'all';
+      const added = all ? data.summary.ingested - baseline.summary.ingested : data.total - baseline.total;
       const status = $('camera-gallery-status');
       if (live) {
         if (added > 0) {
-          status.textContent = '新入库 ' + added + ' 张 · 实时更新中';
+          updateCameraText('camera-gallery-status', '新入库 ' + added + ' 张');
           announceUntil = Date.now() + 10000;
-        } else if ((Date.now() >= announceUntil || status.dataset.error) && status.textContent !== '每 2 秒自动更新') {
-          status.textContent = '每 2 秒自动更新';
-        }
+        } else if (Date.now() >= announceUntil || status.dataset.error) updateCameraText('camera-gallery-status', '自动更新');
       } else {
-        const note = added > 0 ? '有 ' + added + ' 张新图，当前停在历史页' : '正在浏览历史页';
-        if (status.textContent !== note) status.textContent = note;
+        updateCameraText('camera-gallery-status', added > 0 ? '有 ' + added + ' 张新图 · 当前为历史页' : '历史页');
       }
       delete status.dataset.error;
+      emptySummary = data.total ? null : data.summary;
+      if (emptySummary) renderEmptyCameraGallery(emptySummary, queue);
       if (refreshTiles) {
-        renderCameraTracks(data, visiblePage);
+        if (data.items.length) renderCameraTracks(data, visiblePage);
         visiblePage = data;
       }
     } catch (error) {
       if (!onPage()) return;
       $('camera-gallery-status').dataset.error = '1';
-      $('camera-gallery-status').textContent = '暂时无法更新，正在重试';
+      updateCameraText('camera-gallery-status', '暂时无法更新，正在重试');
       if (!visiblePage) {
         for (const id of ['camera-tracklets', 'camera-recordings', 'camera-latest']) $(id).textContent = '—';
         $('gallery-grid').innerHTML = '<div class="empty"><h3>读取摄像头图库失败</h3><p>' + esc(error.message) + '</p></div>';
