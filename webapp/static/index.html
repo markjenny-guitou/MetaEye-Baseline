@@ -47,7 +47,7 @@
     <div id="connection-error" class="notice error" hidden></div>
 
     <section id="page-search" data-page="search" aria-labelledby="search-title">
-      <div class="page-heading"><div><h1 id="search-title">跨模态行人检索</h1><p>上传一张行人图，在摄像头录像中查找出现时间，也可选择图片库进行跨模态检索。</p></div><a class="button quiet" href="#devices"><svg class="icon" aria-hidden="true"><use href="#i-camera"/></svg>从摄像头选取</a></div>
+      <div class="page-heading"><div><h1 id="search-title">跨模态行人检索</h1></div><a class="button quiet" href="#devices"><svg class="icon" aria-hidden="true"><use href="#i-camera"/></svg>从摄像头选取</a></div>
       <div class="notice" id="model-notice">正在读取模型与图库配置…</div>
       <div class="retrieval-workspace">
         <aside class="query-pane" aria-label="查询图与检索条件">
@@ -69,20 +69,19 @@
           <label for="search-device">人物比对推理设备</label><select id="search-device"><option value="auto">自动（兼容时优先 GPU）</option><option value="cpu">CPU</option><option value="gpu">GPU</option></select>
           <p class="help" id="search-device-info" role="status">等待模型就绪…</p>
           <button class="text-button" id="search-device-save" type="button" disabled title="下次启动本工作区的建库任务会采用此偏好，命令行可单独指定">设为工作区默认</button>
-          <details class="compare-control"><summary>同图同库模型对照</summary><label for="compare-model">第二个模型</label><select id="compare-model"><option value="">不启用对照</option></select><p class="help">两个模型分别提取特征，使用相同查询与图库。</p></details>
+          <details class="compare-control"><summary>对比两个模型</summary><label for="compare-model">第二个模型</label><select id="compare-model"><option value="">不启用对照</option></select></details>
           <button id="run-search" class="button primary wide" disabled><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span>开始检索</span></button>
           </div>
           <p class="help">相似度用于候选排序，最终结果由人工复核。</p>
         </aside>
         <div class="results-pane">
-          <div class="results-head"><div><h2>候选检索结果</h2><p id="result-subtitle">运行真实模型后显示 Top-5 候选</p></div><span class="tag cool" id="direction-tag">可见光 → 红外</span></div>
-          <div class="result-context"><span>图库 <strong id="gallery-count">读取中</strong></span><span>查询方式 <strong id="query-type">公开样例</strong></span><span>结果类型 <strong>模型实际推理</strong></span></div>
-          <div id="results-area" aria-live="polite"><div class="empty result-empty"><svg class="large-icon" aria-hidden="true"><use href="#i-search"/></svg><h3>等待第一次检索</h3><p>左侧选择图像和模型后开始检索。<br>这里将展示真实候选排序与测量耗时。</p><button class="text-button" id="empty-run">使用当前样例检索</button></div></div>
-          <div id="review-panel" class="review-bar" hidden><div><strong>人工复核</strong><p id="review-state">点击候选图查看详情，并选择复核结论。</p></div><button class="button quiet" id="no-match">图库中未找到</button><a class="text-button" href="#records">查看任务记录</a></div>
+          <div class="results-head"><div><h2>检索结果</h2><p id="result-subtitle"></p></div><span class="tag cool" id="direction-tag">可见光 → 红外</span></div>
+          <div class="result-context"><span>图库 <strong id="gallery-count">读取中</strong></span><span>查询方式 <strong id="query-type">公开样例</strong></span></div>
+          <div id="results-area" aria-live="polite"><div class="empty result-empty"><svg class="large-icon" aria-hidden="true"><use href="#i-search"/></svg><h3>等待检索</h3></div></div>
+          <div id="review-panel" class="review-bar" hidden><div><strong>人工复核</strong><p id="review-state">点击图片复核。</p></div><button class="button quiet" id="no-match">本次候选中未找到</button><a class="text-button" href="#records">查看任务记录</a></div>
           <div class="sample-section"><div class="section-line"><h3>公开查询样例</h3><span class="muted"><span id="sample-description">RegDB 第 1 组测试划分</span><a id="sample-credits" hidden></a><a id="sample-license" hidden> · CC BY 4.0</a></span></div><div class="sample-strip" id="sample-strip" aria-label="公开查询样例"><p class="muted">正在加载样例…</p></div></div>
         </div>
       </div>
-      <div class="workflow"><span><b>01</b> 选取行人</span><span><b>02</b> 提取特征</span><span><b>03</b> 跨模态排序</span><span><b>04</b> 人工复核与导出</span></div>
     </section>
 
     <section id="page-devices" data-page="devices" aria-labelledby="devices-title" hidden>
@@ -276,13 +275,13 @@
     </section>
 
     <section id="page-records" data-page="records" aria-labelledby="records-title" hidden>
-      <div class="page-heading"><div><h1 id="records-title">检索任务记录</h1><p>保留真实查询、候选顺序、模型版本、耗时与人工复核结论。</p></div><div class="two-actions"><a class="button quiet" href="/api/export/json" download>导出 JSON</a><a class="button primary" href="/api/export/csv" download><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>导出 CSV</a></div></div>
+      <div class="page-heading"><div><h1 id="records-title">检索任务记录</h1></div><div class="two-actions"><a class="button quiet" href="/api/export/json" download>导出 JSON</a><a class="button primary" href="/api/export/csv" download><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>导出 CSV</a></div></div>
       <div class="section-line record-summary"><h2>任务明细</h2><span id="record-count" class="muted">读取记录…</span></div>
       <div id="records-content" aria-live="polite"></div>
       <p class="help section-note" id="record-policy">记录存放于本机，关闭页面后仍保留。表格文件每行对应一个候选；结构化文件保留完整模型版本与图库签名。</p>
     </section>
     <section id="page-training" data-page="training" aria-labelledby="training-title" hidden>
-      <div class="page-heading"><div><h1 id="training-title">我的训练数据</h1><p>上传或下载本账号的训练文件。</p></div></div>
+      <div class="page-heading"><div><h1 id="training-title">我的训练数据</h1></div></div>
       <form class="training-upload" id="training-upload">
         <div><label for="training-file">选择训练文件</label><input id="training-file" type="file" name="file" required></div>
         <button class="button primary" type="submit">上传文件</button>

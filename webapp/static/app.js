@@ -123,11 +123,13 @@ async function loadStatus() {
 
 function modelNotice() {
   const model = state.status?.models.find((item) => item.id === $('search-model').value);
-  $('model-notice').textContent = !model ? '尚未接入模型权重。图片浏览、设备截图与入库仍可使用。' : model.id === 'baseline-pipeline' || model.stage.includes('流程')
-    ? '当前使用短程流程验证权重，已接入真实推理；候选结果仅用于功能验证，正式检索性能仍待训练与评测。'
-    : `当前模型：${model.name}，${model.stage}。检索效果以实际权重与数据条件为准。`;
   const camera = $('search-gallery').value === 'camera';
-  if (camera) $('model-notice').textContent = '在录像检索页选择比对模型和查询时段。';
+  const notice = $('model-notice');
+  const demoModel = model && (model.id === 'baseline-pipeline' || model.stage.includes('流程'));
+  notice.hidden = !state.status || camera || Boolean(model?.ready && !demoModel);
+  if (!notice.hidden) notice.textContent = model?.ready
+    ? '当前使用演示权重，检索准确率待评测。'
+    : '尚无可用的检索模型，仍可浏览图库或采集图片。';
   $('run-search').disabled = camera || state.busy || queryUploading || !state.query || !model?.ready;
   $('camera-search').disabled = state.busy || queryUploading || state.initializing;
   [...$('compare-model').options].forEach((option) => {
@@ -160,12 +162,12 @@ function clearResults() {
   state.record = null;
   $('review-panel').hidden = true;
   if ($('search-gallery').value === 'camera') {
-    $('result-subtitle').textContent = '可按拍摄时间和机位复核候选';
-    $('results-area').innerHTML = '<div class="empty result-empty"><h3>在录像中寻找出现记录</h3><p>选好查询照片后，点击「在摄像头录像中找人」。</p></div>';
+    $('result-subtitle').textContent = '';
+    $('results-area').innerHTML = '<div class="empty result-empty"><p>出现时间和机位将在录像检索页显示。</p></div>';
     return;
   }
-  $('result-subtitle').textContent = '运行真实模型后显示 Top-5 候选';
-  $('results-area').innerHTML = '<div class="empty result-empty"><svg class="large-icon" aria-hidden="true"><use href="#i-search"/></svg><h3>查询条件已更新</h3><p>点击“开始检索”获取当前条件下的真实结果。</p></div>';
+  $('result-subtitle').textContent = '';
+  $('results-area').innerHTML = '<div class="empty result-empty"><svg class="large-icon" aria-hidden="true"><use href="#i-search"/></svg><p>等待检索</p></div>';
 }
 
 async function setQuery(item, reset = true, uploaded = false) {
@@ -239,7 +241,7 @@ function searchDeviceLabel(output) {
 
 function renderResults(record) {
   state.record = record;
-  $('result-subtitle').textContent = `任务 ${record.id} / ${formatTime(record.created_at)} / 真实模型结果`;
+  $('result-subtitle').textContent = `任务 ${record.id} / ${formatTime(record.created_at)}`;
   $('results-area').innerHTML = record.outputs.map((output, index) => `<div class="model-line"><h3>${esc(output.model_name)} <span class="tag ${output.stage.includes('流程') ? 'warn' : 'cool'}">${esc(output.stage)}</span></h3><small>Top-${output.results.length} / ${output.gallery_size.toLocaleString()} 张</small></div><div class="candidate-grid">${output.results.map((item) => `<button class="candidate ${record.review.image_id === item.id ? 'confirmed' : ''}" data-output="${index}" data-id="${esc(item.id)}" aria-label="查看第 ${item.rank} 名候选，相似度 ${item.score.toFixed(4)}"><div class="candidate-image"><img src="${item.url}" alt="第 ${item.rank} 名候选行人" loading="lazy"><span class="candidate-rank num">${String(item.rank).padStart(2, '0')}</span></div><span class="candidate-score">相似度 <b class="num">${item.score.toFixed(4)}</b></span><span class="candidate-name">${esc(item.label)}</span><span class="candidate-hint">${record.review.image_id === item.id ? '已人工标记' : '查看与复核'}</span></button>`).join('')}</div><div class="timing-line"><span>特征提取 <b class="num">${output.timing.feature_ms.toFixed(0)} ms</b></span><span>排序 <b class="num">${output.timing.ranking_ms.toFixed(1)} ms</b></span><span>总耗时 <b class="num">${(output.timing.total_ms / 1000).toFixed(2)} s</b></span><span>${esc(searchDeviceLabel(output))}</span></div>`).join('');
   $('results-area').querySelectorAll('.candidate').forEach((button) => button.addEventListener('click', () => {
     const output = record.outputs[Number(button.dataset.output)];
@@ -250,7 +252,7 @@ function renderResults(record) {
 }
 
 function reviewText(review) {
-  return review.decision === 'candidate' ? '已人工标记候选，可重新复核。' : review.decision === 'no_match' ? '已人工标记：本次候选中未找到。' : '尚未复核，点击候选图片查看与确认。';
+  return review.decision === 'candidate' ? '已人工标记候选，可重新复核。' : review.decision === 'no_match' ? '本次候选中未找到。' : '点击图片复核。';
 }
 
 async function saveReview(decision, imageId) {
@@ -347,7 +349,7 @@ function recordRow(record) {
   const failed = record.status === 'failed';
   const kind = (record.type || (record.query.source === 'regdb' ? 'test' : 'query')) === 'test' ? '测试' : '查询';
   const reviewLabel = record.review.decision === 'candidate' ? '已标记候选' :
-    record.review.decision === 'no_match' ? '未找到' : '待复核';
+    record.review.decision === 'no_match' ? '本次候选中未找到' : '待复核';
   const stateLabel = failed ? `<span class="record-error">${esc(record.error)}</span>` : esc(reviewLabel);
   const loadButton = failed ? '—' : `<button class="text-button" type="button" data-record="${esc(record.id)}">载入任务</button>`;
   const gallery = record.gallery === 'regdb' ? state.status?.public_gallery?.name || '公开图库' : '个人图库';
@@ -364,7 +366,7 @@ async function loadRecords() {
   try {
     const {items, limit} = await api('/api/records');
     $('record-count').textContent = limit ? `${items.length} / ${limit} 条任务记录` : `${items.length} 项真实检索任务`;
-    $('records-content').innerHTML = items.length ? `<div class="table-wrap"><table><thead><tr><th scope="col">任务与查询</th><th scope="col">时间</th><th scope="col">检索方向</th><th scope="col">图库与模型</th><th scope="col">人工复核</th><th scope="col">操作</th></tr></thead><tbody>${items.map(recordRow).join('')}</tbody></table></div>` : '<div class="empty result-empty"><svg class="large-icon" aria-hidden="true"><use href="#i-search"/></svg><h3>还没有检索任务</h3><p>完成一次真实模型检索后，查询和候选会自动保存。</p><a class="button quiet" href="#search">前往检索工作台</a></div>';
+    $('records-content').innerHTML = items.length ? `<div class="table-wrap"><table><thead><tr><th scope="col">任务与查询</th><th scope="col">时间</th><th scope="col">检索方向</th><th scope="col">图库与模型</th><th scope="col">人工复核</th><th scope="col">操作</th></tr></thead><tbody>${items.map(recordRow).join('')}</tbody></table></div>` : '<div class="empty result-empty"><svg class="large-icon" aria-hidden="true"><use href="#i-search"/></svg><h3>还没有检索任务</h3><a class="button quiet" href="#search">前往检索工作台</a></div>';
     $('records-content').querySelectorAll('[data-record]').forEach((button) => button.addEventListener('click', guarded(async () => {
       const record = items.find((item) => item.id === button.dataset.record);
       if (state.busy) throw new Error('请等待当前检索完成。');
@@ -719,7 +721,6 @@ function searchCamera() {
 }
 $('camera-search').addEventListener('click', searchCamera);
 $('run-search').addEventListener('click', guarded(runSearch));
-$('empty-run').addEventListener('click', guarded(() => $('search-gallery').value === 'camera' ? searchCamera() : runSearch()));
 $('search-model').addEventListener('change', () => { modelNotice(); clearResults(); saveFilters(); window.MetaEyeDevice.show('search'); });
 $('search-device').addEventListener('change', clearResults);
 $('search-gallery').addEventListener('change', () => {
