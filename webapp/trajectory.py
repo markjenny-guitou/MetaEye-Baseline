@@ -107,12 +107,14 @@ def create_router(workspace, available_models, encode):
     def gallery(page: int = Query(1, ge=1, le=100_000_000), page_size: int = Query(24, ge=1, le=100),
                 modality: str = Query("all", pattern=r"^(all|visible|thermal)$"),
                 camera: str | None = Query(None, pattern=r"^[A-Za-z0-9_-]{1,32}$"),
-                start: AwareDatetime | None = None, end: AwareDatetime | None = None):
+                start: AwareDatetime | None = None, end: AwareDatetime | None = None,
+                order: str = Query("appearance", pattern=r"^(appearance|recent)$")):
         if start is not None and end is not None and start >= end:
             raise HTTPException(422, "结束时间需晚于开始时间。")
         with db() as connection:
             return list_gallery(connection, page, page_size, modality, camera,
-                                utc(start) if start is not None else None, utc(end) if end is not None else None)
+                                utc(start) if start is not None else None, utc(end) if end is not None else None,
+                                order=order)
 
     @router.get("/models/{model_id}/{filename}")
     def download_model(model_id: str, filename: str):

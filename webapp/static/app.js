@@ -282,15 +282,15 @@ async function loadGallery() {
   $('camera-gallery-mode').hidden = !camera;
   $('gallery-name-search').hidden = camera;
   $('gallery-upload').hidden = camera;
-  $('browse-camera-gallery').hidden = camera;
+  $('camera-overview').hidden = !camera;
+  $('camera-feed-head').hidden = !camera;
   $('gallery-grid').classList.toggle('camera-grid', camera);
-  delete $('gallery-grid').dataset.cameraPage;
+  clearTimeout(cameraGalleryTimer);
   $('gallery-grid').innerHTML = '<div class="empty"><p>正在读取图像…</p></div>';
   $('gallery-prev').disabled = $('gallery-next').disabled = true;
   $('gallery-pagination').textContent = '读取中';
   $('gallery-summary').textContent = '读取图库…';
-  const cameraUpdate = refreshCameraGallery(version, camera);
-  if (camera) return cameraUpdate;
+  if (camera) return refreshCameraGallery(version);
   const params = new URLSearchParams({source, modality: $('gallery-modality').value, page: state.galleryPage, q: $('gallery-filter').value, size: 20});
   try {
     const payload = await api(`/api/gallery?${params}`);
@@ -699,6 +699,7 @@ $('no-match').addEventListener('click', guarded(() => saveReview('no_match')));
   loadGallery();
 }));
 $('gallery-refresh').addEventListener('click', loadGallery);
+$('camera-feed-latest').addEventListener('click', () => { state.galleryPage = 1; loadGallery(); });
 document.querySelectorAll('[data-browse]').forEach((link) => link.addEventListener('click', (event) => {
   if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
   event.preventDefault();

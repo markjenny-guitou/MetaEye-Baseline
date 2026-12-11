@@ -65,7 +65,7 @@ def snapshot_time(recording_start, offset):
     return datetime.fromisoformat(recording_start) + timedelta(seconds=offset)
 
 
-def list_gallery(connection, page, page_size, modality, camera, start, end):
+def list_gallery(connection, page, page_size, modality, camera, start, end, *, order="appearance"):
     # An importer may commit while the browser is open. Read counts and cards from one snapshot.
     connection.execute("BEGIN")
     summary = dict(connection.execute("""
@@ -99,12 +99,14 @@ def list_gallery(connection, page, page_size, modality, camera, start, end):
         total = connection.execute(
             "SELECT COUNT(*) FROM tracks t JOIN cameras c ON c.id=t.camera" + where, params
         ).fetchone()[0]
+    # Older footage can be indexed after newer footage. Use insertion order for the live gallery.
+    ordering = "t.rowid DESC" if order == "recent" else "t.start DESC, t.end DESC, t.id DESC"
     rows = connection.execute("""
         SELECT t.id, t.camera, c.name AS camera_name, c.modality, t.start, t.end,
                b.start AS recording_start, t.offset, f.track IS NOT NULL AS has_local_frame
         FROM tracks t JOIN bundles b ON b.id=t.bundle JOIN cameras c ON c.id=t.camera
         LEFT JOIN local_frames f ON f.track=t.id
-        """ + where + " ORDER BY t.start DESC, t.end DESC, t.id DESC LIMIT ? OFFSET ?",
+        """ + where + " ORDER BY " + ordering + " LIMIT ? OFFSET ?",
         (*params, page_size, (page - 1) * page_size))
     items = []
     for row in rows:

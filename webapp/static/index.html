@@ -7,13 +7,13 @@
   <meta name="description" content="玄瞳 MetaEye 本地多模态行人检索工作台，支持公开样例检索、摄像头截图、人工复核与记录导出。">
   <title>玄瞳 MetaEye | 跨模态行人检索工作台</title>
   <link rel="icon" href="/static/mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/app.css?v=0.5.1">
+  <link rel="stylesheet" href="/static/app.css?v=0.6.0">
   <link rel="stylesheet" href="/static/team.css?v=0.4.1">
   <link rel="stylesheet" href="/static/trajectory.css?v=0.5.0">
   <script src="/static/team.js?v=0.4.1" defer></script>
   <script src="/static/trajectory.js?v=0.5.0" defer></script>
-  <script src="/static/camera-gallery.js?v=0.5.1" defer></script>
-  <script src="/static/app.js?v=0.5.2" defer></script>
+  <script src="/static/camera-gallery.js?v=0.6.0" defer></script>
+  <script src="/static/app.js?v=0.6.0" defer></script>
 </head>
 <body>
   <a class="skip" href="#workspace">跳到工作区</a>
@@ -24,7 +24,7 @@
         <a href="#search" data-nav="search" aria-current="page">检索工作台</a>
         <a href="#devices" data-nav="devices">设备接入</a>
         <a href="#trajectory" data-nav="trajectory">轨迹回溯</a>
-        <a href="#gallery" data-nav="gallery">行人图库</a>
+        <a href="?gsource=camera#gallery" data-nav="gallery" data-browse="camera">行人图库</a>
         <a href="#diagnostics" data-nav="diagnostics">研究诊断</a>
         <a href="#records" data-nav="records">任务记录</a>
         <a href="#training" data-nav="training" hidden>训练数据</a>
@@ -57,7 +57,7 @@
           <label for="search-gallery">目标图库</label><select id="search-gallery"><option value="regdb">RegDB 公开测试图库</option><option value="local">本地手动图库</option></select>
           <div id="local-gallery-links" hidden>
             <p id="local-gallery-target" class="help"></p>
-            <div class="gallery-links"><a class="text-button" data-browse="local" href="?gsource=local&amp;gmod=visible#gallery">浏览手动图库</a><a class="text-button" data-browse="camera" href="?gsource=camera#gallery">查看摄像头录像图库</a></div>
+            <div class="gallery-links"><a class="text-button" data-browse="local" href="?gsource=local&amp;gmod=visible#gallery">浏览手动图库</a><a class="text-button" data-browse="camera" href="?gsource=camera#gallery">查看摄像头最新入库</a></div>
           </div>
           <label for="search-model">检索模型</label><select id="search-model"><option>读取模型配置…</option></select>
           <details class="compare-control"><summary>同图同库模型对照</summary><label for="compare-model">第二个模型</label><select id="compare-model"><option value="">不启用对照</option></select><p class="help">两个模型分别提取特征，使用相同查询与图库。</p></details>
@@ -98,7 +98,7 @@
           <label for="camera-modality">设备真实成像模态</label><select id="camera-modality"><option value="visible">可见光</option><option value="thermal">红外（需真实红外设备）</option></select><label for="camera-label">设备名称</label><input id="camera-label" value="皓视通摄像头" maxlength="80">
           <div class="two-actions"><button class="button primary" id="connect-camera">连接网络摄像头</button><button class="button quiet" id="stop-camera" disabled>断开</button></div>
           <p class="help">连接后可实时预览。在采集电脑启动录制和建库后，检测到的行人代表图会累积到录像图库。</p>
-          <a class="text-button" href="?gsource=camera#gallery" target="_blank" rel="noopener">查看摄像头录像图库 ↗</a>
+          <a class="text-button" href="?gsource=camera#gallery" target="_blank" rel="noopener">查看摄像头最新入库 ↗</a>
           <button class="button quiet wide" id="take-snapshot" disabled><svg class="icon" aria-hidden="true"><use href="#i-camera"/></svg>截取当前画面</button>
           <button class="button quiet wide" id="resume-preview" hidden>返回实时预览</button>
           <button class="text-button" id="import-scene">导入本地图片进行框选</button><input id="scene-file" type="file" accept="image/png,image/jpeg,image/bmp,image/webp" hidden>
@@ -111,17 +111,15 @@
     </section>
 
     <section id="page-gallery" data-page="gallery" aria-labelledby="gallery-title" hidden>
-      <div class="page-heading"><div><h1 id="gallery-title">行人图库</h1><p>查看摄像头录像中的行人代表图、手动保存的行人图片与公开样例。</p></div><button class="button primary" id="gallery-upload"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>添加本地行人图</button><input id="gallery-file" type="file" accept="image/png,image/jpeg,image/bmp,image/webp" hidden></div>
-      <section class="camera-gallery-overview" aria-labelledby="camera-gallery-title">
-        <div class="section-line"><h2 id="camera-gallery-title">摄像头录像图库</h2><button class="text-button" type="button" id="gallery-refresh">刷新</button></div>
+      <div class="page-heading"><div><h1 id="gallery-title">行人图库</h1></div><button class="button primary" id="gallery-upload" hidden><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>添加本地行人图</button><input id="gallery-file" type="file" accept="image/png,image/jpeg,image/bmp,image/webp" hidden></div>
+      <section id="camera-overview" class="camera-gallery-overview" aria-labelledby="camera-gallery-title">
+        <div class="camera-overview-heading"><h2 id="camera-gallery-title">摄像头录像图库</h2><button class="text-button" type="button" id="gallery-refresh">刷新</button></div>
         <dl class="camera-gallery-stats">
+          <div class="camera-total"><dt>累计行人代表图</dt><dd id="camera-tracklets">—</dd></div>
           <div><dt>已建库录像段</dt><dd id="camera-recordings">—</dd></div>
-          <div><dt>累计行人代表图</dt><dd id="camera-tracklets">—</dd></div>
           <div><dt>最近代表图拍摄时间</dt><dd id="camera-latest">—</dd></div>
         </dl>
-        <p id="camera-gallery-status" class="help" role="status">正在读取摄像头图库…</p>
-        <p id="camera-gallery-queue" class="help"></p>
-        <div class="gallery-links"><a class="text-button" id="browse-camera-gallery" data-browse="camera" href="?gsource=camera#gallery">查看摄像头代表图</a><a class="text-button" data-browse="local" href="?gsource=local&amp;gmod=visible#gallery">浏览手动图库</a><a class="text-button" href="#trajectory">按时间检索录像</a></div>
+        <div class="camera-overview-foot"><span id="camera-gallery-queue" class="help"></span><a class="text-button" href="#trajectory">按时间检索录像</a></div>
       </section>
       <div class="filter-bar">
         <label>图像来源<select id="gallery-source"><option value="camera">摄像头录像图库</option><option value="local">本地手动图库</option><option value="regdb">RegDB 公开测试图库</option></select></label>
@@ -130,12 +128,16 @@
         <label class="filter-search" id="gallery-name-search">搜索名称<input type="search" id="gallery-filter" placeholder="输入图像名称"></label>
         <span class="muted" id="gallery-summary">读取图库…</span>
       </div>
-      <div id="gallery-grid" class="gallery-grid" aria-live="polite"></div>
+      <div id="camera-feed-head" class="camera-feed-head">
+        <div><h2>入库时间线</h2><p class="help">新图排在最前，卡片显示代表帧的本地拍摄时间。</p></div>
+        <div class="camera-feed-actions"><span id="camera-gallery-status" class="help" role="status">正在读取…</span><button type="button" class="text-button" id="camera-feed-latest" hidden>回到最新</button></div>
+      </div>
+      <div id="gallery-grid" class="gallery-grid" aria-live="off"></div>
       <div class="pagination"><button class="button quiet" id="gallery-prev" disabled>上一页</button><span id="gallery-pagination" class="num">读取中</span><button class="button quiet" id="gallery-next" disabled>下一页</button></div>
     </section>
 
     <section id="page-trajectory" data-page="trajectory" aria-labelledby="trajectory-title" hidden>
-      <div class="page-heading"><div><h1 id="trajectory-title">多摄像头轨迹回溯</h1><p>用一张行人图检索已建库的录像片段，在平面图上核对经过的机位。</p></div></div>
+      <div class="page-heading"><div><h1 id="trajectory-title">多摄像头轨迹回溯</h1><p>用一张行人图检索已建库的录像片段，在平面图上核对经过的机位。</p></div><a class="button quiet" href="?gsource=camera#gallery" data-browse="camera">查看摄像头最新入库</a></div>
       <p class="notice" id="tr-banner" role="status">正在读取轨迹工作区…</p>
       <div class="tr-workspace">
         <form class="tr-card tr-controls" id="tr-search">
