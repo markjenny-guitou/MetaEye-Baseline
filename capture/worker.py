@@ -1,12 +1,13 @@
-"""Consume closed recordings and publish them to the local trajectory workspace."""
-
-from pathlib import Path
-import json
+"""Publish closed recordings first and compute ReID features independently."""
+from contextlib import nullcontext
 import sys
 from threading import Event
-from zipfile import BadZipFile, ZipFile
+from time import monotonic, time
+from zipfile import ZipFile
 
+from metaeye.trajectory_schema import Bundle
 from webapp.trajectory_store import ensure_local_camera, import_index, trajectory_db
+from .evidence import archive_frames
 from .reindex import reindex_bundle
 
 
@@ -14,57 +15,88 @@ def process_segment(queue, workspace, indexer, segment):
     ensure_local_camera(workspace, segment.camera, segment.modality)
     staging = queue.root / "index-staging"
     staging.mkdir(exist_ok=True)
-    package = staging / f"{segment.id}-{indexer.model_sha}.zip"
-    # Keep a fully built package until both the trajectory DB and queue have
-    # committed. A retry after either process exits can safely reimport it.
+    package = staging / f"{segment.id}-observations.zip"
+    # Retain the package across both commits. The same recording, track and frame IDs can be retried.
     with trajectory_db(workspace) as db:
         result = db.execute("""SELECT b.id,b.tracks FROM managed_recordings m
             JOIN bundles b ON b.id=m.bundle WHERE m.recording=?""", (segment.id,)).fetchone()
     if result is None:
-        legacy = staging / (segment.id + ".zip")
-        if legacy.is_file() and not package.exists():
-            try:
-                with ZipFile(legacy) as archive:
-                    manifest = json.loads(archive.read("manifest.json"))
-                if manifest.get("recording_id") == segment.id and manifest.get("model_sha256") == indexer.model_sha:
-                    package = legacy
-            except (BadZipFile, KeyError, ValueError):
-                pass  # Leave an unusable old package for inspection; rebuild from the recording.
         if not package.is_file():
             indexer.build(segment.path, package, camera=segment.camera, modality=segment.modality,
                           start=segment.start, recording_id=segment.id)
+        with ZipFile(package) as archive:
+            manifest = Bundle.model_validate_json(archive.read("manifest.json"))
+        if manifest.recording_id != segment.id or manifest.version != 3:
+            raise ValueError("暂存检测结果与本机录像不一致。")
+        refs = (ref for track in manifest.tracks for ref in (track.sample_frames or [track.frame]))
+        files = archive_frames(workspace, segment.id, refs, segment.path)
         with package.open("rb") as source:
-            result = import_index(Path(workspace), source, {indexer.model_sha}, recording_id=segment.id)
-    # The previous worker may have committed with another encoder just before stopping.
-    reindex_bundle(workspace, result["id"], indexer.encoder, segment)
+            result = import_index(workspace, source, set(), recording_id=segment.id, evidence_frames=files)
     queue.complete(segment.id, result["id"])
     try:
         package.unlink(missing_ok=True)
     except OSError:
-        print(f"索引已入库，临时包清理失败：{package.name}", file=sys.stderr)
+        print(f"检测结果已入库，临时包清理失败：{package.name}", file=sys.stderr)
     return result["tracks"]
 
 
-def consume(queue, workspace, indexer, *, drain=False, producer_done=None, stop=None):
-    """With drain=True, return when the current backlog has been consumed."""
+class FeatureBackfill:
+    """At most one pending segment per turn, so new detections keep reaching the gallery."""
+    def __init__(self, queue, workspace, indexer):
+        self.queue = queue
+        self.workspace = workspace
+        self.loader = indexer.encoder_loader
+        self.encoder = indexer.encoder
+        self.retry_at = 0
+
+    def step(self):
+        if (self.loader is None and self.encoder is None) or monotonic() < self.retry_at:
+            return False
+        with trajectory_db(self.workspace) as db:
+            row = db.execute("""SELECT bundle FROM reid_pending WHERE retry_after<=?
+                ORDER BY retry_after,rowid LIMIT 1""", (time(),)).fetchone()
+        if row is None:
+            return False
+        if self.encoder is None:
+            try:
+                self.encoder = self.loader()
+            except Exception as error:
+                self.retry_at = monotonic() + 60
+                print(f"行人图已保存，等待提取特征。{error}", file=sys.stderr, flush=True)
+                return False
+        bundle = row["bundle"]
+        try:
+            reindex_bundle(self.workspace, bundle, self.encoder,
+                           self.queue.segment_for_bundle(bundle), queue=self.queue)
+        except Exception as error:
+            with trajectory_db(self.workspace) as db:
+                db.execute("UPDATE reid_pending SET retry_after=? WHERE bundle=?", (time() + 60, bundle))
+            print(f"{bundle} 已保存，特征仍待补算：{error}", file=sys.stderr, flush=True)
+        return True
+
+
+def consume(queue, workspace, indexer, *, drain=False, producer_done=None, stop=None, worker_owned=False):
+    """Drain outstanding detections. First-time features are optional and retried by long-running workers."""
     stop = stop if stop is not None else Event()
     failures = 0
-    with queue.worker_lock():
+    features = FeatureBackfill(queue, workspace, indexer)
+    with (nullcontext() if worker_owned else queue.worker_lock()):
         while not stop.is_set():
             last_pass = drain or (producer_done is not None and producer_done.is_set())
             segment = queue.claim()
-            if segment is None:
+            if segment is not None:
+                try:
+                    count = process_segment(queue, workspace, indexer, segment)
+                except Exception as error:
+                    detail = getattr(error, "detail", None) or str(error) or type(error).__name__
+                    queue.fail(segment.id, str(detail)[:500])
+                    print(f"{segment.id} 建库失败：{detail}", file=sys.stderr, flush=True)
+                    failures += 1
+                else:
+                    print(f"{segment.camera} {segment.start.isoformat()} 已入库，{count} 个候选片段。", flush=True)
+            featured = features.step()
+            if segment is None and not featured:
                 if last_pass:
                     break
                 stop.wait(1)
-                continue
-            try:
-                count = process_segment(queue, workspace, indexer, segment)
-            except Exception as error:
-                detail = getattr(error, "detail", None) or str(error) or type(error).__name__
-                queue.fail(segment.id, str(detail)[:500])
-                print(f"{segment.id} 建库失败：{detail}", file=sys.stderr, flush=True)
-                failures += 1
-            else:
-                print(f"{segment.camera} {segment.start.isoformat()} 已入库，{count} 个候选片段。", flush=True)
     return failures

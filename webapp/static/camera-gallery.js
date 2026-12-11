@@ -4,6 +4,10 @@
 let cameraGalleryTimer;
 let resumeCameraGallery;
 
+function featureLabel(track) {
+  return track.feature_status === 'ready' ? '可检索' : '待提取特征';
+}
+
 function showCameraTrack(track) {
   const camera = track.camera_name === track.camera ? track.camera : `${track.camera_name}（${track.camera}）`;
   $('dialog-title').textContent = camera + ' · 行人代表图';
@@ -14,6 +18,8 @@ function showCameraTrack(track) {
     `拍摄时间　${formatTime(track.snapshot_at)}`,
     `出现时段　${formatTime(track.start)} 至 ${formatTime(track.end)}`,
     `图像模态　${names[track.modality]}`,
+    `比对特征　${featureLabel(track)}`,
+    ...(track.recording_id ? [`录像段　${track.recording_id}`, `段内帧号　${track.frame_index}（从 0 计）`] : []),
   ]) {
     const paragraph = document.createElement('p');
     paragraph.textContent = line;
@@ -21,13 +27,15 @@ function showCameraTrack(track) {
   }
   $('detail-actions').replaceChildren();
   if (track.has_local_frame) {
-    const frame = document.createElement('a');
-    frame.className = 'button quiet';
-    frame.href = `/api/trajectory/tracks/${encodeURIComponent(track.id)}/frame`;
-    frame.target = '_blank';
-    frame.rel = 'noopener';
-    frame.textContent = '打开带框原帧';
-    $('detail-actions').append(frame);
+    for (const [resource, label] of [['original-frame', '查看原始整帧'], ['frame', '打开带框原帧']]) {
+      const frame = document.createElement('a');
+      frame.className = 'button quiet';
+      frame.href = `/api/trajectory/tracks/${encodeURIComponent(track.id)}/${resource}`;
+      frame.target = '_blank';
+      frame.rel = 'noopener';
+      frame.textContent = label;
+      $('detail-actions').append(frame);
+    }
   }
   if (!$('image-dialog').open) $('image-dialog').showModal();
 }
@@ -46,8 +54,9 @@ function cameraTile(item, fresh) {
   time.textContent = formatTime(item.snapshot_at);
   const label = document.createElement('span');
   label.textContent = item.camera_name + ' · ' + names[item.modality];
-  tile.append(image, time, label);
-  tile.addEventListener('click', () => showCameraTrack(item));
+  const status = document.createElement('span');
+  status.className = 'feature-status';
+  tile.append(image, time, label, status);
   return tile;
 }
 
@@ -82,6 +91,10 @@ function renderCameraTracks(data, previous) {
   for (const [id, node] of existing) if (!currentIds.has(id)) node.remove();
   data.items.forEach((item, index) => {
     const tile = existing.get(item.id) || cameraTile(item, Boolean(previous));
+    const status = tile.querySelector('.feature-status');
+    const text = featureLabel(item);
+    if (status.textContent !== text) status.textContent = text;
+    tile.onclick = () => showCameraTrack(item);
     if (grid.children[index] !== tile) grid.insertBefore(tile, grid.children[index] || null);
   });
 }
@@ -129,14 +142,17 @@ function refreshCameraGallery(version) {
       let data = firstRead ? await read(state.galleryPage, 24) : await read(1, 1);
       if (!onPage()) return;
       const live = state.galleryPage === 1;
+      const featuresChanged = !firstRead && data.summary.feature_revision !== visiblePage.summary.feature_revision;
       const changed = firstRead || data.total !== visiblePage.total ||
         data.items[0]?.id !== visiblePage.items[0]?.id ||
         (!data.total && data.summary.recordings !== visiblePage.summary.recordings);
-      if (!firstRead && live && changed) {
-        data = await read(1, 24);
+      const refreshTiles = firstRead || live && (changed || featuresChanged) ||
+        featuresChanged && data.total === visiblePage.total;
+      if (!firstRead && refreshTiles) {
+        data = await read(state.galleryPage, 24);
         if (!onPage()) return;
       }
-      updateCameraText('camera-tracklets', data.summary.tracklets.toLocaleString() + ' 张');
+      updateCameraText('camera-tracklets', data.summary.ingested.toLocaleString() + ' 张');
       updateCameraText('camera-recordings', data.summary.recordings.toLocaleString() + ' 段');
       updateCameraText('camera-latest', data.summary.latest_at ? formatTime(data.summary.latest_at) : '暂无');
       const added = firstRead ? 0 : data.total - visiblePage.total;
@@ -153,7 +169,7 @@ function refreshCameraGallery(version) {
         if (status.textContent !== note) status.textContent = note;
       }
       delete status.dataset.error;
-      if (firstRead || (live && changed)) {
+      if (refreshTiles) {
         renderCameraTracks(data, visiblePage);
         visiblePage = data;
       }

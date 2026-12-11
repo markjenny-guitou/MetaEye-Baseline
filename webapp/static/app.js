@@ -4,6 +4,7 @@ const $ = (id) => document.getElementById(id);
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const names = {visible: '可见光', thermal: '红外'};
 const state = {status: null, query: null, record: null, busy: false, initializing: true, samples: [], galleryPage: 1, galleryPages: 1, galleryRequest: 0, stream: null, snapshot: null, crop: null, cropStart: null};
+let queryUploading = false;
 let toastTimer;
 let networkPreview = null;
 let cameraAttempt = 0;
@@ -64,7 +65,9 @@ function route() {
     else element.removeAttribute('aria-current');
   });
   if (page !== 'devices') stopCamera();
-  if (page === 'search' && state.status) window.MetaEyeDevice.show('search');
+  window.MetaEyeCollection?.show(page === 'devices' && state.status?.local_collection);
+  if (page === 'search' && state.status && $('search-gallery').value !== 'camera') window.MetaEyeDevice.show('search');
+  if (page === 'devices') window.MetaEyeRetention.open();
   if (page === 'gallery') loadGallery();
   if (page === 'records') loadRecords();
   if (page === 'diagnostics') loadDiagnostics();
@@ -79,6 +82,8 @@ function modelOption(model) {
 
 async function loadStatus() {
   state.status = await api('/api/status');
+  window.MetaEyeCollection?.show(location.hash === '#devices' && state.status.local_collection);
+  if (location.hash === '#devices') window.MetaEyeRetention.open();
   const gallery = state.status.public_gallery;
   for (const id of ['search-gallery', 'gallery-source']) {
     $(id).querySelector('option[value="regdb"]').textContent = gallery.name;
@@ -110,7 +115,7 @@ async function loadStatus() {
   if (ready.some((item) => item.id === params.get('compare'))) $('compare-model').value = params.get('compare');
   $('connection-status').textContent = state.status.mode === 'public' ? '云端演示已连接' : '本地服务已连接';
   $('connection-error').hidden = true;
-  if (!$('page-search').hidden) window.MetaEyeDevice.show('search');
+  if (!$('page-search').hidden && $('search-gallery').value !== 'camera') window.MetaEyeDevice.show('search');
   modelNotice();
   updateContext();
   saveFilters();
@@ -121,7 +126,10 @@ function modelNotice() {
   $('model-notice').textContent = !model ? '尚未接入模型权重。图片浏览、设备截图与入库仍可使用。' : model.id === 'baseline-pipeline' || model.stage.includes('流程')
     ? '当前使用短程流程验证权重，已接入真实推理；候选结果仅用于功能验证，正式检索性能仍待训练与评测。'
     : `当前模型：${model.name}，${model.stage}。检索效果以实际权重与数据条件为准。`;
-  $('run-search').disabled = state.busy || !state.query || !model?.ready;
+  const camera = $('search-gallery').value === 'camera';
+  if (camera) $('model-notice').textContent = '在录像检索页选择比对模型和查询时段。';
+  $('run-search').disabled = camera || state.busy || queryUploading || !state.query || !model?.ready;
+  $('camera-search').disabled = state.busy || queryUploading || state.initializing;
   [...$('compare-model').options].forEach((option) => {
     if (!option.value) return;
     const entry = state.status?.models.find((item) => item.id === option.value);
@@ -134,9 +142,12 @@ function updateContext() {
   const modality = $('query-modality').value;
   const target = modality === 'visible' ? 'thermal' : 'visible';
   const source = $('search-gallery').value;
-  $('direction-tag').textContent = `${names[modality]} → ${names[target]}`;
+  const camera = source === 'camera';
+  $('image-search-settings').hidden = camera;
+  $('camera-search').hidden = !camera;
+  $('direction-tag').textContent = camera ? '按录像时间检索' : `${names[modality]} → ${names[target]}`;
   $('query-modality-tag').textContent = names[modality];
-  $('gallery-count').textContent = state.status ? `${names[target]} / ${state.status.counts[source][target].toLocaleString()} 张` : '—';
+  $('gallery-count').textContent = camera ? '摄像头录像' : state.status ? `${names[target]} / ${state.status.counts[source][target].toLocaleString()} 张` : '—';
   $('query-type').textContent = state.query ? (state.query.source === 'regdb' ? '公开样例' : state.query.camera === '本地上传' ? '本地上传' : '设备截图 / 本地场景') : '未选择';
   $('local-gallery-links').hidden = source !== 'local';
   if (source === 'local' && state.status) {
@@ -148,11 +159,17 @@ function updateContext() {
 function clearResults() {
   state.record = null;
   $('review-panel').hidden = true;
+  if ($('search-gallery').value === 'camera') {
+    $('result-subtitle').textContent = '可按拍摄时间和机位复核候选';
+    $('results-area').innerHTML = '<div class="empty result-empty"><h3>在录像中寻找出现记录</h3><p>选好查询照片后，点击「在摄像头录像中找人」。</p></div>';
+    return;
+  }
   $('result-subtitle').textContent = '运行真实模型后显示 Top-5 候选';
   $('results-area').innerHTML = '<div class="empty result-empty"><svg class="large-icon" aria-hidden="true"><use href="#i-search"/></svg><h3>查询条件已更新</h3><p>点击“开始检索”获取当前条件下的真实结果。</p></div>';
 }
 
-async function setQuery(item, reset = true) {
+async function setQuery(item, reset = true, uploaded = false) {
+  if (queryUploading && !uploaded) return;
   if (state.busy) { toast('当前检索尚未完成，请稍后更换查询。'); return; }
   state.query = item;
   $('query-image').src = item.url;
@@ -191,7 +208,7 @@ function busy(value) {
 }
 
 async function runSearch() {
-  if (state.busy) return;
+  if (state.busy || queryUploading || $('search-gallery').value === 'camera') return;
   if (!state.query || !$('search-model').value) { toast('请先选择查询图与可用模型。'); return; }
   busy(true);
   $('review-panel').hidden = true;
@@ -455,7 +472,7 @@ async function connectNetworkCamera(attempt) {
   passwordField.value = '';
   const {id} = await api('/api/network-camera', {method: 'POST', headers: {'Content-Type': 'application/json'}, body});
   if (attempt !== cameraAttempt) { await closeNetworkPreview(id); return; }
-  const preview = {id, source, frame: 0, timer: null, lastFrameAt: performance.now()};
+  const preview = {id, source, address, port, channel, username, frame: 0, timer: null, lastFrameAt: performance.now()};
   networkPreview = preview;
   await pollNetworkCamera(preview);
 }
@@ -545,7 +562,7 @@ function changeCameraType() {
     label.value = network ? '皓视通摄像头' : '本机摄像头';
   }
   $('camera-password').value = '';
-  $('connect-camera').textContent = network ? '连接网络摄像头' : '连接本机摄像头';
+    $('connect-camera').textContent = network ? '开始网络预览' : '开始本机预览';
   $('device-message').textContent = network ? '填写设备账号后连接，画面在本机预览。' : '浏览器将请求本机摄像头权限。';
 }
 
@@ -681,16 +698,49 @@ window.addEventListener('resize', () => {
     $('crop-help').textContent = '画面尺寸已变化，请重新框选。';
   }
 });
+function searchCamera() {
+  if (state.busy || queryUploading || state.initializing) return;
+  const url = new URL(location.href);
+  if (state.query) url.searchParams.set('trimage', state.query.id);
+  else url.searchParams.delete('trimage');
+  url.hash = 'trajectory';
+  window.history.pushState(null, '', url);
+  window.MetaEyeTrajectory.useImage(state.query);
+  route();
+}
+$('camera-search').addEventListener('click', searchCamera);
 $('run-search').addEventListener('click', guarded(runSearch));
-$('empty-run').addEventListener('click', guarded(runSearch));
+$('empty-run').addEventListener('click', guarded(() => $('search-gallery').value === 'camera' ? searchCamera() : runSearch()));
 $('search-model').addEventListener('change', () => { modelNotice(); clearResults(); saveFilters(); window.MetaEyeDevice.show('search'); });
 $('search-device').addEventListener('change', clearResults);
-$('search-gallery').addEventListener('change', () => { updateContext(); clearResults(); saveFilters(); });
+$('search-gallery').addEventListener('change', () => {
+  modelNotice(); updateContext(); clearResults(); saveFilters();
+  if ($('search-gallery').value !== 'camera') window.MetaEyeDevice.show('search');
+});
 $('compare-model').addEventListener('change', () => { clearResults(); saveFilters(); });
-$('query-modality').addEventListener('change', guarded(async () => { state.query = null; $('query-image').hidden = true; $('query-empty').hidden = false; $('query-source').hidden = true; $('query-label').textContent = '尚未选择查询图'; $('query-detail').disabled = true; clearResults(); await loadSamples(true); updateContext(); modelNotice(); }));
+$('query-modality').addEventListener('change', guarded(async () => { state.query = null; $('query-image').hidden = true; $('query-empty').hidden = false; $('query-source').hidden = true; $('query-label').textContent = '尚未选择查询图'; $('query-detail').disabled = true; clearResults(); await loadSamples($('search-gallery').value !== 'camera'); updateContext(); modelNotice(); }));
 $('choose-sample').addEventListener('click', () => { $('sample-strip').scrollIntoView({block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'}); $('sample-strip').querySelector('button')?.focus({preventScroll: true}); });
 $('upload-query').addEventListener('click', () => $('query-file').click());
-$('query-file').addEventListener('change', guarded(async (event) => { const file = event.target.files[0]; if (!file) return; try { if (state.busy) throw new Error('请等待当前检索完成。'); const item = await uploadImage(file, {modality: $('query-modality').value}); await setQuery(item); toast('图片已载入，可发起真实检索。'); } finally { event.target.value = ''; } }));
+$('query-file').addEventListener('change', guarded(async (event) => {
+  const input = event.target;
+  const file = input.files[0];
+  if (!file || queryUploading || state.busy) return;
+  queryUploading = true;
+  const modality = $('query-modality').value;
+  const ids = ['query-modality', 'upload-query', 'choose-sample'];
+  ids.forEach(id => { $(id).disabled = true; });
+  modelNotice();
+  try {
+    const item = await uploadImage(file, {modality});
+    await setQuery(item, true, true);
+    toast('图片已载入，可发起检索。');
+  } finally {
+    queryUploading = false;
+    input.value = '';
+    ids.forEach(id => { $(id).disabled = false; });
+    modelNotice();
+  }
+}));
 $('query-detail').addEventListener('click', () => { if (state.query) showImage(state.query); });
 $('close-dialog').addEventListener('click', () => $('image-dialog').close());
 $('image-dialog').addEventListener('close', () => {
@@ -769,11 +819,20 @@ async function init() {
       await window.MetaEyeTeam.start();
       if (location.hash === '#training') route();
     }
-    await loadSamples(!savedImage);
-    if (savedImage) { try { await setQuery(await api(`/api/images/${encodeURIComponent(savedImage)}`)); } catch { await loadSamples(true); } }
+    const autoSample = $('search-gallery').value !== 'camera';
+    await loadSamples(autoSample && !savedImage);
+    if (savedImage) {
+      try { await setQuery(await api(`/api/images/${encodeURIComponent(savedImage)}`)); }
+      catch (error) { toast(error.message); if (autoSample) await loadSamples(true); }
+    }
   }
   catch (error) { $('connection-status').textContent = '本地服务未连接'; $('connection-error').textContent = `${error.message} 请通过“启动玄瞳网页.cmd”启动后刷新页面。`; $('connection-error').hidden = false; $('model-notice').textContent = '等待本地服务连接。'; $('sample-strip').innerHTML = '<p class="muted">样例暂时无法读取。</p>'; }
-  finally { state.initializing = false; saveFilters(); }
+  finally {
+    state.initializing = false;
+    modelNotice();
+    if ($('search-gallery').value === 'camera' && !state.record) clearResults();
+    saveFilters();
+  }
   const saved = new URL(location.href).searchParams.get('saved');
   if (saved && location.hash === '#gallery') {
     try {

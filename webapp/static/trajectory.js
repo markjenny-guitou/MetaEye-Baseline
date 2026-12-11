@@ -9,6 +9,81 @@ window.MetaEyeTrajectory = (() => {
   let current = null;
   let selectedTrack = null;
   let initialized = false;
+  let inheritedId = null;
+
+  let restoringId = null;
+  let imageRevision = 0;
+  let queryRevision = 0;
+
+  function resetResult() {
+    queryRevision += 1;
+    current = selectedTrack = null;
+    el('tr-history').value = '';
+    el('tr-query-image').removeAttribute('src');
+    el('tr-query-preview').hidden = true;
+    el('tr-result').replaceChildren(element('p', '运行查询后显示候选机位、时间和证据图。', 'muted'));
+    message('请选择查询图和时段，再生成候选轨迹。');
+    map();
+    return queryRevision;
+  }
+
+  function useImage(item, keepFile = false) {
+    imageRevision += 1;
+    restoringId = null;
+    inheritedId = item?.id || null;
+    resetResult();
+    if (!keepFile) el('tr-photo').value = '';
+    if (item) {
+      el('tr-modality').value = item.modality;
+      el('tr-inherited-img').src = item.url;
+    } else {
+      el('tr-inherited-img').removeAttribute('src');
+    }
+    el('tr-modality').disabled = Boolean(item);
+    el('tr-photo').required = !item;
+    el('tr-inherited').hidden = !item;
+  }
+
+  function removeImageParam() {
+    const url = new URL(location.href);
+    url.searchParams.delete('trimage');
+    window.history.replaceState(null, '', url);
+  }
+
+  async function restoreImage() {
+    const id = new URL(location.href).searchParams.get('trimage');
+    if ((!restoringId && id === inheritedId) || (id && id === restoringId)) return;
+    useImage(null);
+    if (!id) return;
+    restoringId = id;
+    const revision = imageRevision;
+    const stillHere = () => imageRevision === revision && location.hash === '#trajectory' &&
+      new URL(location.href).searchParams.get('trimage') === id;
+    try {
+      const item = await api('/api/images/' + encodeURIComponent(id));
+      if (stillHere()) useImage(item);
+    } catch (error) {
+      if (stillHere()) { removeImageParam(); useImage(null); toast(error.message); }
+    } finally {
+      if (imageRevision === revision) restoringId = null;
+    }
+  }
+
+  function recentWindow() {
+    const end = new Date();
+    return [new Date(end.getTime() - 10 * 60 * 1000), end];
+  }
+
+  function updateWindow() {
+    const custom = el('tr-window').value === 'custom';
+    el('tr-dates').hidden = !custom;
+    el('tr-start').disabled = el('tr-end').disabled = !custom;
+    if (custom && !el('tr-start').value) {
+      const [start, end] = recentWindow();
+      el('tr-start').value = localInput(start);
+      el('tr-end').value = localInput(end);
+    }
+  }
 
   function element(tag, value, className) {
     const node = document.createElement(tag);
@@ -59,10 +134,9 @@ window.MetaEyeTrajectory = (() => {
     context.strokeStyle = '#d17b08';
     context.lineWidth = 3;
     context.setLineDash([7, 6]);
-    const tracks = current?.route.map((id) => current.candidates.find((track) => track.id === id)) || [];
-    for (let i = 1; i < tracks.length; i += 1) {
-      const a = setup.cameras.find((camera) => camera.id === tracks[i - 1].camera);
-      const b = setup.cameras.find((camera) => camera.id === tracks[i].camera);
+    for (const [from, to] of current?.route_edges || []) {
+      const a = setup.cameras.find((camera) => camera.id === from);
+      const b = setup.cameras.find((camera) => camera.id === to);
       if (!a || !b) continue;
       context.beginPath();
       context.moveTo(a.x * width, a.y * height);
@@ -83,7 +157,7 @@ window.MetaEyeTrajectory = (() => {
 
   function map() {
     const pins = el('tr-pins');
-    const active = current?.candidates.find((track) => track.id === selectedTrack);
+    const active = current && findTrack(current, selectedTrack);
     pins.replaceChildren(...(setup.plan ? setup.cameras : []).map((camera) => {
       const button = element('button', camera.id, 'tr-pin');
       button.type = 'button';
@@ -94,9 +168,9 @@ window.MetaEyeTrajectory = (() => {
       button.setAttribute('aria-pressed', String(active?.camera === camera.id));
       button.addEventListener('click', (event) => {
         event.stopPropagation();
-        const track = current?.route.map((id) => current.candidates.find((candidate) => candidate.id === id))
-          .find((candidate) => candidate.camera === camera.id);
-        if (track) render(current, track.id);
+        if (current?.camera_counts.some((item) => item.camera === camera.id)) {
+          changePage(current, {camera: camera.id, day: '', page: 1});
+        }
         else cameraForm(camera);
       });
       return button;
@@ -126,6 +200,48 @@ window.MetaEyeTrajectory = (() => {
     return names(item.camera) + ' · ' + format(item.start) + ' 至 ' + format(item.end) + ' · ' + item.tracks + ' 段';
   }
 
+  let inventoryRequest = 0;
+  let resultRequest = 0;
+
+  function pager(page, total, size, label, load) {
+    const pages = Math.max(1, Math.ceil(total / size));
+    const nav = element('nav', null, 'tr-review');
+    nav.setAttribute('aria-label', label + '分页');
+    for (const [name, number] of [['上一页', page - 1], ['下一页', page + 1]]) {
+      if (number > page) nav.append(element('span', page + ' / ' + pages + ' 页', 'help'));
+      const button = element('button', name, 'text-button');
+      button.type = 'button';
+      button.setAttribute('aria-label', label + name);
+      button.disabled = number < 1 || number > pages;
+      button.addEventListener('click', () => load(number));
+      nav.append(button);
+    }
+    return nav;
+  }
+
+  function displayRecordings(data) {
+    el('tr-bundles').replaceChildren(...data.bundles.map(item => {
+      const row = element('li', item.source_name + ' · ' + uploadList(item));
+      if (!item.versions?.length && item.tracks) row.append(element('p', '待提取特征', 'help'));
+      for (const version of item.versions || []) {
+        const device = version.device ? version.device.toUpperCase() + ' · ' + version.backend : '设备未记录';
+        row.append(element('p', '索引 ' + version.model.slice(0, 12) + ' · ' + device, 'help'));
+      }
+      return row;
+    }));
+    el('tr-recording-total').textContent = '共 ' + data.bundle_total + ' 段录像';
+    el('tr-recording-pages').replaceChildren();
+    if (data.bundle_total <= data.bundle_size) return;
+    const load = async (page) => {
+      const request = ++inventoryRequest;
+      try {
+        const next = await api(base + '/bundles?page=' + page);
+        if (request === inventoryRequest) displayRecordings(next);
+      } catch (error) { if (request === inventoryRequest) message(error.message, true); }
+    };
+    el('tr-recording-pages').append(pager(data.bundle_page, data.bundle_total, data.bundle_size, '录像', load));
+  }
+
   async function refresh(reloadMap = false) {
     setup = await api(base + '/setup');
     options('tr-model', setup.models.map((model) => [model.id, model.name + ' · ' + model.stage]), '选择检索模型');
@@ -137,24 +253,13 @@ window.MetaEyeTrajectory = (() => {
     options('tr-to', cameras, '请选择');
     el('tr-links').replaceChildren(...setup.links.map((link) => element('li', names(link.source) +
       (link.bidirectional ? ' ↔ ' : ' → ') + names(link.target) + ' · ' + link.min_seconds + '–' + link.max_seconds + ' 秒')));
-    el('tr-bundles').replaceChildren(...setup.bundles.map(item => {
-      const row = element('li', item.source_name + ' · ' + uploadList(item));
-      for (const version of item.versions || []) {
-        const device = version.device ? version.device.toUpperCase() + ' · ' + version.backend : '设备未记录';
-        row.append(element('p', '索引 ' + version.model.slice(0, 12) + ' · ' + device, 'help'));
-      }
-      return row;
-    }));
-    if (!el('tr-start').value && setup.bundles.length) {
-      const earliest = setup.bundles.at(-1).start;
-      const latest = setup.bundles.map((item) => item.end).sort().at(-1);
-      el('tr-start').value = localInput(earliest);
-      el('tr-end').value = localInput(Math.ceil(Date.parse(latest) / 1000) * 1000);
-    }
+    inventoryRequest += 1;
+    displayRecordings(setup);
+
     setPlan(reloadMap);
     if (!setup.models.length) message('当前未接入轨迹检索模型，请先登记建库使用的模型产物。');
-    else if (!setup.bundles.length) message('等待首段录像入库，也可以手动导入已生成的索引包。');
-    else message('已建库 ' + setup.bundles.length + ' 段录像，选择查询图与时间范围开始检索。');
+    else if (!setup.bundle_total) message('等待首段录像入库，也可以手动导入已生成的索引包。');
+    else message('已建库 ' + setup.bundle_total + ' 段录像，选择查询图与时间范围开始检索。');
   }
 
   async function history() {
@@ -163,21 +268,34 @@ window.MetaEyeTrajectory = (() => {
       [item.id, format(item.created_at) + ' · ' + format(item.start) + ' 至 ' + format(item.end)]), '选择历史任务');
   }
 
-  function gaps(result) {
-    const lines = [];
-    const start = Date.parse(result.start);
-    const end = Date.parse(result.end);
-    for (const camera of result.cameras || []) {
-      const spans = result.coverage.filter((item) => item.camera === camera.id);
-      let cursor = start;
-      for (const span of spans) {
-        const left = Math.max(start, Date.parse(span.start));
-        if (left > cursor) lines.push(camera.name + ' · ' + format(cursor) + ' 至 ' + format(left));
-        cursor = Math.max(cursor, Date.parse(span.end));
-      }
-      if (cursor < end) lines.push(camera.name + ' · ' + format(cursor) + ' 至 ' + format(end));
-    }
-    return lines;
+  function findTrack(result, id) {
+    return result.candidates.find(item => item.id === id) || result.route_items.find(item => item.id === id);
+  }
+
+  function pageParams(result, changes = {}) {
+    const values = Object.assign({page: result.page, day: result.day, camera: result.camera,
+      route_page: result.route_page, gap_page: result.gap_page}, changes);
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(values)) if (value) params.set(key, value);
+    return '?' + params;
+  }
+
+  async function changePage(result, changes) {
+    const request = ++resultRequest;
+    try {
+      const next = await api(base + '/queries/' + result.id + pageParams(result, changes));
+      if (request === resultRequest && current === result) render(next);
+    } catch (error) { if (request === resultRequest && current === result) message(error.message, true); }
+  }
+
+  function candidateFilter(result, key, label, entries) {
+    const field = element('label', label);
+    const select = element('select');
+    select.append(new Option('全部', ''), ...entries.map(([value, name]) => new Option(name, value)));
+    select.value = result[key] || '';
+    select.addEventListener('change', () => changePage(result, {[key]: select.value, page: 1}));
+    field.append(select);
+    return field;
   }
 
   function describe(track) {
@@ -192,8 +310,9 @@ window.MetaEyeTrajectory = (() => {
     control.addEventListener('click', async () => {
       control.disabled = true;
       try {
-        const next = await send('/queries/' + result.id + '/review', {track: track.id, decision}, 'POST');
-        if (current?.id === result.id) render(next, track.id);
+        const next = await send('/queries/' + result.id + '/review' + pageParams(result), {track: track.id, decision}, 'POST');
+        if (current === result) render(next, track.id);
+        else if (current?.id === result.id) changePage(current, {});
       } catch (error) {
         message(error.message, true);
         control.disabled = false;
@@ -208,6 +327,7 @@ window.MetaEyeTrajectory = (() => {
     const toolbar = element('div', null, 'tr-review');
     const basePath = base + '/tracks/' + encodeURIComponent(track.id);
     const items = [
+      {title: '查看原始整帧', route: '/original-frame', tag: 'img'},
       {title: '查看带框原帧', route: '/frame', tag: 'img'},
       {title: '回放附近片段', route: '/clip', tag: 'video'}
     ];
@@ -221,7 +341,7 @@ window.MetaEyeTrajectory = (() => {
           player.controls = true;
           player.autoplay = true;
         } else {
-          player.alt = '命中的原始画面与行人框';
+          player.alt = item.title;
         }
         const status = element('p', '正在读取本地原录像…', 'help');
         player.addEventListener(item.tag === 'video' ? 'loadedmetadata' : 'load', () => status.remove());
@@ -237,32 +357,40 @@ window.MetaEyeTrajectory = (() => {
     return group;
   }
 
-  function render(result, selected = result.route[0] || result.candidates[0]?.id) {
+  function render(result, selected = result.candidates[0]?.id) {
     current = result;
     selectedTrack = selected;
     el('tr-query-preview').hidden = false;
     el('tr-query-image').src = base + '/queries/' + result.id + '/image';
     const panel = el('tr-result');
     panel.replaceChildren(element('p', '已比对 ' + result.searched + ' 个行人片段，' +
-      (result.matched ?? result.candidates.length) + ' 个达到阈值。' +
-      ((result.matched ?? 0) > result.candidates.length ? '展示相似度最高的 100 个候选。' : ''), 'muted'));
+      result.matched + ' 个达到阈值。', 'muted'));
+    panel.prepend(element('p', '本次查询时段　' + format(result.start) + ' 至 ' + format(result.end), 'help'));
+    if (result.retained < result.matched) {
+      panel.append(element('p', '这条旧查询保存了其中 ' + result.retained +
+        ' 个候选。重新查询可复核当前图库内的全部匹配。', 'help'));
+    }
 
     if (result.runtime) panel.append(element('p', '本次比对　' + window.MetaEyeDevice.format(result.runtime), 'help'));
-    const missing = gaps(result);
-    if (missing.length) {
+    if (result.gap_count) {
       const coverage = element('details');
-      coverage.append(element('summary', '存在 ' + missing.length + ' 个未建库时段'));
+      coverage.open = result.gap_page > 1;
+      coverage.append(element('summary', '存在 ' + result.gap_count + ' 个未建库时段'));
       const list = element('ul', null, 'tr-index-list');
-      list.append(...missing.map((value) => element('li', value)));
+      list.append(...result.gaps.map((gap) => element('li', names(gap.camera) + ' · ' +
+        format(gap.start) + ' 至 ' + format(gap.end))));
       coverage.append(list);
+      if (result.gap_count > result.page_size) coverage.append(pager(result.gap_page, result.gap_count,
+        result.page_size, '缺口', page => changePage(result, {gap_page: page})));
       panel.append(coverage);
     }
-    if (!result.coverage.length) panel.append(element('p', '当前时段和模态中没有匹配此模型版本的索引。可在下方核对录像版本，再选择对应设备或用原图重算索引。', 'muted'));
+    if (!result.coverage_count) panel.append(element('p', '当前时段和模态中没有匹配此模型版本的索引。可在下方核对录像版本，再选择对应设备或用原图重算索引。', 'muted'));
 
     if (result.route.length) {
       const timeline = element('ol', null, 'tr-timeline');
-      for (const id of result.route) {
-        const track = result.candidates.find((candidate) => candidate.id === id);
+      timeline.start = (result.route_page - 1) * result.page_size + 1;
+      for (const track of result.route_items) {
+        const id = track.id;
         const row = element('li');
         const button = element('button', describe(track), 'text-button');
         button.type = 'button';
@@ -270,20 +398,23 @@ window.MetaEyeTrajectory = (() => {
         row.append(button);
         timeline.append(row);
       }
-      panel.append(element('h3', result.route.length > 1 ? '可能的经过顺序' : '单机位候选'),
-        timeline, element('p', result.route.length > 1
+      panel.append(element('h3', result.route_total > 1 ? '本次查询的可能经过顺序' : '本次查询的单点路线'),
+        timeline, element('p', result.route_total > 1
           ? '虚线表示根据机位通行时间推断的连接。请逐一核对截图。'
           : '要串联更多机位，请核对相邻机位和通行时间配置。', 'help'));
-    } else if (result.coverage.length) {
+      if (result.route_total > result.page_size) panel.append(pager(result.route_page, result.route_total,
+        result.page_size, '路线', page => changePage(result, {route_page: page})));
+    } else if (result.coverage_count) {
       panel.append(element('p', '这一时段暂无满足条件的可用候选。', 'muted'));
     }
 
-    const track = result.candidates.find((candidate) => candidate.id === selected);
+    const track = findTrack(result, selected);
     if (track) {
       const card = element('div', null, 'tr-evidence');
       const image = element('img');
       image.src = base + '/tracks/' + track.id + '/image';
       image.alt = track.name + '的行人证据截图';
+      image.addEventListener('error', () => image.replaceWith(element('p', '该证据图已不可用，请核对录像保留情况。', 'help')));
       const description = element('div');
       description.append(element('strong', describe(track)),
         element('p', track.source_name + ' · 截图位于录像第 ' + track.offset.toFixed(2) + ' 秒', 'help'),
@@ -305,22 +436,26 @@ window.MetaEyeTrajectory = (() => {
       panel.append(card);
     }
 
-    if (result.candidates.length) {
-      const first = element('div', null, 'tr-candidates');
-      const extra = element('div', null, 'tr-candidates');
+    if (result.retained) {
+      panel.append(element('h3', '相似候选'));
+      const filters = element('div', null, 'tr-pair');
+      filters.append(candidateFilter(result, 'day', '代表帧日期（北京时间）', result.days.map(
+        item => [item.day, item.day + ' · ' + item.total + ' 段'])),
+        candidateFilter(result, 'camera', '机位', result.camera_counts.map(
+        item => [item.camera, names(item.camera) + ' · ' + item.total + ' 段'])));
+      panel.append(filters, element('p', '当前筛选共 ' + result.filtered + ' 个候选', 'help'));
+      const list = element('div', null, 'tr-candidates');
       result.candidates.forEach((candidate, index) => {
-        const button = element('button', (index + 1) + '. ' + describe(candidate) + ' · ' +
+        const rank = (result.page - 1) * result.page_size + index + 1;
+        const button = element('button', rank + '. ' + describe(candidate) + ' · ' +
           decisions[result.reviews[candidate.id] || 'pending'], 'text-button');
         button.type = 'button';
         button.addEventListener('click', () => render(result, candidate.id));
-        (index < 5 ? first : extra).append(button);
+        list.append(button);
       });
-      panel.append(element('h3', '相似候选'), first);
-      if (result.candidates.length > 5) {
-        const details = element('details');
-        details.append(element('summary', '查看其余 ' + (result.candidates.length - 5) + ' 个候选'), extra);
-        panel.append(details);
-      }
+      panel.append(list);
+      if (result.filtered > result.page_size) panel.append(pager(result.page, result.filtered, result.page_size,
+        '候选', page => changePage(result, {page})));
     }
     map();
   }
@@ -373,19 +508,39 @@ window.MetaEyeTrajectory = (() => {
     const status = element('div');
     status.id = 'tr-capture-status';
     el('tr-banner').after(status);
+    el('tr-window').addEventListener('change', updateWindow);
+    for (const id of ['tr-window', 'tr-start', 'tr-end', 'tr-scope', 'tr-threshold', 'tr-model', 'tr-device', 'tr-modality']) {
+      el(id).addEventListener('change', resetResult);
+    }
+    el('tr-photo').addEventListener('change', () => {
+      if (el('tr-photo').files.length || !inheritedId) { removeImageParam(); useImage(null, true); }
+    });
     form('tr-search', async (data) => {
-      const start = new Date(el('tr-start').value);
-      const end = new Date(el('tr-end').value);
+      const [start, end] = el('tr-window').value === 'recent' ? recentWindow() :
+        [new Date(el('tr-start').value), new Date(el('tr-end').value)];
+      if (inheritedId) {
+        data.delete('file');
+        data.set('query_id', inheritedId);
+        data.set('modality', el('tr-modality').value);
+      }
       if (!(start < end)) throw new Error('结束时间必须晚于开始时间。');
       data.set('start', start.toISOString());
       data.set('end', end.toISOString());
-      data.set('device', await window.MetaEyeDevice.requestDevice('tr', data.get('model')));
-      message('正在检索已建库片段…');
-      const result = await api(base + '/search', {method: 'POST', body: data});
-      render(result);
-      await history();
-      el('tr-history').value = result.id;
-      message('查询完成。可选择候选查看证据并人工复核。');
+      const revision = resetResult();
+      try {
+        data.set('device', await window.MetaEyeDevice.requestDevice('tr', data.get('model')));
+        if (revision !== queryRevision) return;
+        message('正在检索已建库片段…');
+        const result = await api(base + '/search', {method: 'POST', body: data});
+        if (revision !== queryRevision) return;
+        render(result);
+        await history();
+        if (revision !== queryRevision) return;
+        el('tr-history').value = result.id;
+        message('查询完成。可选择候选查看证据并人工复核。');
+      } catch (error) {
+        if (revision === queryRevision) throw error;
+      }
     });
     form('tr-plan-form', async (data, node) => {
       await api(base + '/plan', {method: 'POST', body: data});
@@ -415,9 +570,14 @@ window.MetaEyeTrajectory = (() => {
     });
     el('tr-model').addEventListener('change', () => { modelDownloads(); window.MetaEyeDevice.show('tr'); });
     el('tr-history').addEventListener('change', async (event) => {
-      if (!event.target.value) return;
-      try { render(await api(base + '/queries/' + event.target.value)); }
-      catch (error) { message(error.message, true); }
+      const id = event.target.value;
+      const revision = resetResult();
+      if (!id) return;
+      event.target.value = id;
+      try {
+        const result = await api(base + '/queries/' + encodeURIComponent(id));
+        if (revision === queryRevision) { render(result); message('已打开历史查询。'); }
+      } catch (error) { if (revision === queryRevision) message(error.message, true); }
     });
     el('tr-map').addEventListener('click', (event) => {
       if (!setup.plan) return;
@@ -439,10 +599,14 @@ window.MetaEyeTrajectory = (() => {
     if (!initialized) {
       bind();
       initialized = true;
+      window.addEventListener('popstate', () => {
+        if (location.hash === '#trajectory') restoreImage();
+      });
+      updateWindow();
     }
-    try { await Promise.all([refresh(), history(), captureStatus()]); }
+    try { await Promise.all([restoreImage(), refresh(), history(), captureStatus()]); }
     catch (error) { message(error.message, true); }
   }
 
-  return {open};
+  return {open, useImage};
 })();

@@ -14,6 +14,7 @@ from pydantic import ValidationError
 
 from metaeye.trajectory_schema import Bundle, MAX_ARCHIVE, MAX_EXPANDED_ARCHIVE, MAX_TRACKS, MODALITIES
 from .sqlite_backup import backup_before_migration
+from .trajectory_results import ensure_query_schema
 
 
 def utc(value):
@@ -41,15 +42,19 @@ CREATE TABLE IF NOT EXISTS reid_features (track TEXT, model TEXT, embedding BLOB
 CREATE INDEX IF NOT EXISTS reid_features_model ON reid_features(model,track);
 CREATE TABLE IF NOT EXISTS reid_runs (bundle TEXT, model TEXT, backend TEXT, device TEXT, device_name TEXT,
     PRIMARY KEY(bundle,model));
+CREATE TABLE IF NOT EXISTS evidence_frames (recording TEXT NOT NULL, frame_index INTEGER NOT NULL,
+    path TEXT NOT NULL, PRIMARY KEY(recording,frame_index));
+CREATE TABLE IF NOT EXISTS reid_pending (bundle TEXT PRIMARY KEY, retry_after REAL NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS reid_pending_due ON reid_pending(retry_after);
 CREATE VIEW IF NOT EXISTS bundle_versions AS
     SELECT variants.*,r.backend,r.device,r.device_name FROM (
-        SELECT id,camera,model,source_name,start,end,tracks,'original' AS feature_source FROM bundles
+        SELECT id,camera,model,source_name,start,end,tracks,'original' AS feature_source FROM bundles WHERE model IS NOT NULL
         UNION ALL SELECT b.id,b.camera,v.model,b.source_name,b.start,b.end,b.tracks,v.feature_source
                   FROM reid_bundles v JOIN bundles b ON b.id=v.bundle
     ) variants LEFT JOIN reid_runs r ON r.bundle=variants.id AND r.model=variants.model;
 CREATE VIEW IF NOT EXISTS track_versions AS
     SELECT t.id,t.bundle,t.camera,t.start,t.end,t.offset,b.model,t.embedding
-    FROM tracks t JOIN bundles b ON b.id=t.bundle
+    FROM tracks t JOIN bundles b ON b.id=t.bundle WHERE b.model IS NOT NULL AND t.embedding IS NOT NULL
     UNION ALL SELECT t.id,t.bundle,t.camera,t.start,t.end,t.offset,v.model,v.embedding
               FROM reid_features v JOIN tracks t ON t.id=v.track;
 """
@@ -60,27 +65,41 @@ def _table(db, name):
 
 
 def _ensure_schema(db, path):
-    if _table(db, "reid_bundles"):
+    if _table(db, "bundle_image_totals"):
         return
     db.execute("BEGIN IMMEDIATE")
-    if not _table(db, "reid_bundles"):
+    if not _table(db, "bundle_image_totals"):
         if _table(db, "tracks"):
-            backup_before_migration(path, "reid-versions")
+            backup_before_migration(path, "frame-evidence")
+        db.execute("DROP VIEW IF EXISTS bundle_versions")
+        db.execute("DROP VIEW IF EXISTS track_versions")
         for statement in _SCHEMA.split(";"):
             if statement.strip():
                 db.execute(statement)
+        # Preserve lifetime admissions when the retention policy removes browsable images.
+        db.execute("CREATE TABLE bundle_image_totals (bundle TEXT PRIMARY KEY, images INTEGER NOT NULL)")
+        db.execute("INSERT INTO bundle_image_totals SELECT id,tracks FROM bundles")
+        for event, action in (("insert", "INSERT"), ("update", "UPDATE OF tracks")):
+            db.execute(f"""CREATE TRIGGER bundle_image_total_{event} AFTER {action} ON bundles BEGIN
+                INSERT INTO bundle_image_totals VALUES (NEW.id,NEW.tracks)
+                ON CONFLICT(bundle) DO UPDATE SET images=MAX(images,excluded.images);
+                END""")
         db.execute("""INSERT OR IGNORE INTO managed_recordings(recording,bundle)
                       SELECT DISTINCT f.recording,t.bundle FROM local_frames f JOIN tracks t ON t.id=f.track""")
+        db.execute("""INSERT OR IGNORE INTO reid_pending(bundle) SELECT b.id FROM bundles b
+                      WHERE b.model IS NULL AND NOT EXISTS (SELECT 1 FROM reid_bundles v WHERE v.bundle=b.id)""")
     db.commit()
 
 
 @contextmanager
 def trajectory_db(workspace_dir):
     path = Path(workspace_dir) / "trajectory.sqlite"
+    existing = path.is_file()
     with closing(sqlite3.connect(path, timeout=30)) as db:
         db.row_factory = sqlite3.Row
         with db:
             _ensure_schema(db, path)
+            ensure_query_schema(db, path, existing)
             yield db
 
 
@@ -93,11 +112,14 @@ def list_gallery(connection, page, page_size, modality, camera, start, end, *, o
     connection.execute("BEGIN")
     summary = dict(connection.execute("""
         SELECT COUNT(*) AS recordings, COALESCE(SUM(b.tracks), 0) AS tracklets,
+               COALESCE(SUM(totals.images), 0) AS ingested,
                COALESCE(SUM(CASE WHEN c.modality='visible' THEN b.tracks END), 0) AS visible,
                COALESCE(SUM(CASE WHEN c.modality='thermal' THEN b.tracks END), 0) AS thermal
-        FROM bundles b JOIN cameras c ON c.id=b.camera
+        FROM bundles b JOIN cameras c ON c.id=b.camera LEFT JOIN bundle_image_totals totals ON totals.bundle=b.id
     """).fetchone())
     latest_start = connection.execute("SELECT MAX(start) FROM tracks").fetchone()[0]
+    # Indexed rowid lookup detects a completed backfill even when the gallery count is unchanged.
+    summary["feature_revision"] = connection.execute("SELECT COALESCE(MAX(rowid),0) FROM reid_bundles").fetchone()[0]
     summary["latest_at"] = None
     if latest_start is not None:
         # The last snapshot must come from a track ending at or after the newest track's start.
@@ -126,7 +148,10 @@ def list_gallery(connection, page, page_size, modality, camera, start, end, *, o
     ordering = "t.rowid DESC" if order == "recent" else "t.start DESC, t.end DESC, t.id DESC"
     rows = connection.execute("""
         SELECT t.id, t.camera, c.name AS camera_name, c.modality, t.start, t.end,
-               b.start AS recording_start, t.offset, f.track IS NOT NULL AS has_local_frame
+               b.start AS recording_start, t.offset, f.track IS NOT NULL AS has_local_frame,
+               f.recording AS recording_id, json_extract(f.ref,'$.index') AS frame_index,
+               (t.embedding IS NOT NULL OR EXISTS (
+                    SELECT 1 FROM reid_features v WHERE v.track=t.id)) AS searchable
         FROM tracks t JOIN bundles b ON b.id=t.bundle JOIN cameras c ON c.id=t.camera
         LEFT JOIN local_frames f ON f.track=t.id
         """ + where + " ORDER BY " + ordering + " LIMIT ? OFFSET ?",
@@ -136,6 +161,7 @@ def list_gallery(connection, page, page_size, modality, camera, start, end, *, o
         item = dict(row)
         item["snapshot_at"] = utc(snapshot_time(item.pop("recording_start"), item.pop("offset")))
         item["has_local_frame"] = bool(item["has_local_frame"])
+        item["feature_status"] = "ready" if item.pop("searchable") else "pending"
         item["image_url"] = f"/api/trajectory/tracks/{item['id']}/image"
         items.append(item)
     return {"summary": summary, "total": total, "page": page, "page_size": page_size, "items": items}
@@ -166,7 +192,7 @@ def jpeg(content, max_pixels, thumbnail):
         raise HTTPException(422, "无法读取图像，或图像尺寸过大。") from error
 
 
-def import_index(workspace_dir, source, model_hashes, *, recording_id=None):
+def import_index(workspace_dir, source, model_hashes, *, recording_id=None, evidence_frames=None):
     import numpy as np
 
     source.seek(0, 2)
@@ -183,9 +209,13 @@ def import_index(workspace_dir, source, model_hashes, *, recording_id=None):
             if len(names) != len(infos):
                 raise HTTPException(422, "索引包有重复文件。")
             bundle = Bundle.model_validate_json(archive.read("manifest.json"))
-            if recording_id is not None and (bundle.version != 2 or recording_id != bundle.recording_id):
+            if recording_id is not None and (bundle.version not in (2, 3) or recording_id != bundle.recording_id):
                 raise HTTPException(422, "索引与本机登记的录像不匹配。")
-            if bundle.model_sha256 not in model_hashes:
+            if bundle.version == 3:
+                required = {ref.index for t in bundle.tracks for ref in (t.sample_frames or [t.frame])}
+                if recording_id is None or evidence_frames is None or required != set(evidence_frames):
+                    raise HTTPException(422, "无特征的检测结果必须由本机建库任务与对应原帧一起保存。")
+            elif bundle.model_sha256 not in model_hashes:
                 raise HTTPException(409, "索引使用的模型与网站上的模型不同，请用当前模型重新建库。")
             with trajectory_db(workspace_dir) as connection:
                 connection.execute("BEGIN IMMEDIATE")
@@ -227,18 +257,22 @@ def import_index(workspace_dir, source, model_hashes, *, recording_id=None):
                                        (bundle.id, *source_key, len(bundle.tracks)))
                 for index, track in enumerate(bundle.tracks):
                     snapshot = track.start if track.snapshot is None else track.snapshot
-                    if not track.start < track.end <= bundle.duration or not track.start <= snapshot <= track.end:
+                    if (track.end > bundle.duration or not track.start <= snapshot <= track.end or
+                            (bundle.version < 3 and track.start == track.end)):
                         raise HTTPException(422, "片段时间超出录像覆盖范围。")
                     image = jpeg(archive.read(track.image), 3_000_000, (400, 640))
-                    vector = np.asarray(track.embedding, dtype="<f4")
-                    norm = float(np.linalg.norm(vector))
-                    if not np.isfinite(norm) or not 0.98 <= norm <= 1.02:
-                        raise HTTPException(422, "索引包含无效的行人特征。")
+                    feature = None
+                    if track.embedding is not None:
+                        vector = np.asarray(track.embedding, dtype="<f4")
+                        norm = float(np.linalg.norm(vector))
+                        if not np.isfinite(norm) or not 0.98 <= norm <= 1.02:
+                            raise HTTPException(422, "索引包含无效的行人特征。")
+                        feature = (vector / norm).tobytes()
                     connection.execute("INSERT INTO tracks(id,bundle,camera,start,end,offset,image,embedding) VALUES(?,?,?,?,?,?,?,?)",
                                        (f"{bundle.id}-{index}", bundle.id, bundle.camera,
                                         utc(bundle.start + timedelta(seconds=track.start)),
                                         utc(bundle.start + timedelta(seconds=track.end)), snapshot,
-                                        image, (vector / norm).tobytes()))
+                                        image, feature))
                     if recording_id is not None:
                         connection.execute("INSERT INTO local_frames(track,recording,ref) VALUES(?,?,?)",
                                            (f"{bundle.id}-{index}", recording_id, track.frame.model_dump_json()))
@@ -247,6 +281,11 @@ def import_index(workspace_dir, source, model_hashes, *, recording_id=None):
                             connection.execute("INSERT INTO sample_frames VALUES(?,?)", (f"{bundle.id}-{index}", refs))
                 if recording_id is not None:
                     connection.execute("INSERT INTO managed_recordings VALUES(?,?)", (recording_id, bundle.id))
+                    if bundle.version == 3:
+                        connection.execute("INSERT INTO reid_pending(bundle) VALUES(?)", (bundle.id,))
+                    if evidence_frames:
+                        from capture.evidence import register_frames
+                        register_frames(connection, recording_id, evidence_frames)
                 if bundle.inference:
                     connection.execute("INSERT INTO reid_runs VALUES(?,?,?,?,?)",
                                        (bundle.id, bundle.model_sha256, bundle.inference.backend,

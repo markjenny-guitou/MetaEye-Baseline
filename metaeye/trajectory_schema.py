@@ -36,10 +36,10 @@ class FrameRef(BaseModel):
 
 class Track(BaseModel):
     start: float = Field(ge=0)
-    end: float = Field(gt=0)
+    end: float = Field(ge=0)
     snapshot: float | None = Field(default=None, ge=0)
     image: str = Field(pattern=r"^tracks/[0-9]{1,6}\.jpg$")
-    embedding: list[float] = Field(min_length=DIMENSIONS, max_length=DIMENSIONS)
+    embedding: list[float] | None = Field(default=None, min_length=DIMENSIONS, max_length=DIMENSIONS)
     frame: FrameRef | None = None
     sample_frames: list[FrameRef] | None = Field(default=None, min_length=1, max_length=3)
 
@@ -51,11 +51,11 @@ class InferenceDevice(BaseModel):
 
 
 class Bundle(BaseModel):
-    version: int = Field(ge=1, le=2)
+    version: int = Field(ge=1, le=3)
     id: str = Field(pattern=r"^[a-f0-9]{64}$")
     camera: str = Field(pattern=r"^[A-Za-z0-9_-]{1,32}$")
     modality: str = Field(pattern=r"^(visible|thermal)$")
-    model_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    model_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     source_name: str = Field(min_length=1, max_length=180)
     start: AwareDatetime
     duration: float = Field(gt=0, le=86400)
@@ -65,6 +65,11 @@ class Bundle(BaseModel):
 
     @model_validator(mode="after")
     def check_version(self):
+        if self.version == 3:
+            if not self.recording_id or self.inference or self.model_sha256 or any(t.embedding is not None for t in self.tracks):
+                raise ValueError("A detection-only index must reference a recording and cannot declare ReID features.")
+        elif self.model_sha256 is None or any(t.embedding is None for t in self.tracks):
+            raise ValueError("A version 1 or 2 index requires model and track features.")
         if self.version == 1:
             if self.recording_id is not None or any(track.frame is not None or track.sample_frames for track in self.tracks):
                 raise ValueError("A version 1 index cannot declare original-frame references.")

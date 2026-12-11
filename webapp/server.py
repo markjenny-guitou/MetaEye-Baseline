@@ -7,7 +7,7 @@ No training is initiated by this application.
 from __future__ import annotations
 
 import csv
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from contextvars import ContextVar
 from datetime import datetime, timezone
 import hashlib
@@ -27,9 +27,12 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import AwareDatetime, BaseModel, Field
 
+from capture.retention import retention_service
+from .collection import create_router as collection_router
+from .model_registry import models
 from .network_camera import router as network_camera_router
 from .paths import ROOT, STATE
-from .model_registry import models
+from .retention import create_router as retention_router
 from .reid_runtime import load_reid
 from .reid_preferences import create_router as preference_router, read_preference
 from .sqlite_backup import backup_before_migration
@@ -299,10 +302,20 @@ def encode_trajectory_query(entry, path, preference):
         return vector, encoder.info
 
 
-app = FastAPI(title="玄瞳 MetaEye 行人检索工作台", docs_url="/api/docs", redoc_url=None)
+@asynccontextmanager
+async def lifespan(_app):
+    with retention_service(STATE) if not TEAM and not PUBLIC_HOST else nullcontext():
+        yield
+
+
+app = FastAPI(title="玄瞳 MetaEye 行人检索工作台", docs_url="/api/docs", redoc_url=None, lifespan=lifespan)
+if not TEAM and not PUBLIC_HOST:
+    app.include_router(retention_router(workspace))
 app.include_router(network_camera_router)
+if TEAM is None and not PUBLIC_HOST:
+    app.include_router(collection_router(workspace))
 app.include_router(preference_router(workspace))
-app.include_router(trajectory_router(workspace, models, encode_with_info=encode_trajectory_query))
+app.include_router(trajectory_router(workspace, models, encode_with_info=encode_trajectory_query, catalog_image=catalog.get))
 if TEAM:
     app.include_router(TEAM.router)
 
@@ -349,7 +362,8 @@ def status():
             "default_model": next((entry["id"] for entry in entries if entry["ready"]), None),
             "counts": {source: {modality: len(catalog.list(source, modality)) for modality in MODALITIES}
                        for source in ("regdb", "local")},
-            "camera": "browser", "network_camera": "rtsp", "automatic_detection": False}
+            "camera": "browser", "network_camera": "rtsp", "automatic_detection": False,
+            "local_collection": TEAM is None and not PUBLIC_HOST}
 
 
 @app.get("/api/samples")

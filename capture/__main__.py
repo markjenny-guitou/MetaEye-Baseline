@@ -1,14 +1,12 @@
 """Local operator entry point: python -m capture --help."""
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from getpass import getpass
 import json
 import os
 from pathlib import Path
 import sys
-from threading import Event
 
 from .queue import SegmentQueue, capture_metadata
 
@@ -16,7 +14,7 @@ from .queue import SegmentQueue, capture_metadata
 def arguments():
     parser = argparse.ArgumentParser(description="MetaEye 单摄像头录像与自动建库")
     commands = parser.add_subparsers(dest="command", required=True)
-    live = commands.add_parser("live", help="持续录制并自动建库，默认采集十分钟")
+    live = commands.add_parser("live", help="录制并自动建库，默认持续到手动停止")
     record = commands.add_parser("record", help="只录制入队，之后可以运行 worker 补索引")
     worker = commands.add_parser("worker", help="消费当前工作区的录像队列")
     reindex = commands.add_parser("reindex", help="从保留的原帧或代表图补算缺失的模型版本")
@@ -31,7 +29,10 @@ def arguments():
         command.add_argument("--port", type=int, default=554)
         command.add_argument("--channel", type=int, choices=[101, 102], default=101)
         command.add_argument("--username", default="admin")
-        command.add_argument("--seconds", type=int, default=600, help="采集总秒数")
+        duration = command.add_mutually_exclusive_group()
+        duration.add_argument("--trial", action="store_true", help="试录 10 分钟")
+        duration.add_argument("--continuous", action="store_true", help="持续录制直到手动停止（默认）")
+        duration.add_argument("--seconds", type=int, help="指定采集总秒数")
         command.add_argument("--segment-seconds", type=int, default=10)
         command.add_argument("--min-free-gib", type=int, default=2)
     for command in (live, worker, reindex):
@@ -70,14 +71,15 @@ def load_encoder(args):
 
 
 def load_indexer(args):
-    encoder = load_encoder(args)
+    from functools import partial
     from .indexer import VideoIndexer
     import torch
 
     device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
     torch.set_num_threads(4)
     print(f"行人检测设备 {device}", flush=True)
-    return VideoIndexer(encoder=encoder, device=device, fps=args.fps, confidence=args.confidence)
+    return VideoIndexer(encoder_loader=partial(load_encoder, args), device=device, fps=args.fps,
+                        confidence=args.confidence)
 
 
 def camera_connection(args):
@@ -85,7 +87,7 @@ def camera_connection(args):
     from webapp.network_camera import CameraInput
 
     capture_metadata(args.camera, args.modality, datetime.now(timezone.utc))
-    if min(args.seconds, args.segment_seconds) < 1 or args.min_free_gib < 0:
+    if (args.seconds is not None and args.seconds < 1) or args.segment_seconds < 1 or args.min_free_gib < 0:
         raise ValueError("时长须为正数，最低剩余空间须为非负数。")
     password = getpass("摄像机密码（仅本次连接使用）：")
     try:
@@ -104,7 +106,10 @@ def run(args):
 
     queue = SegmentQueue(STATE / "capture")
     if args.command == "status":
-        print(json.dumps(queue.status(), indent=2, ensure_ascii=False))
+        from .sessions import RecordingSessions
+        sessions = RecordingSessions(queue)
+        print(json.dumps(queue.status() | {"cameras": [sessions.status(c) for c in sessions.cameras()]},
+                         indent=2, ensure_ascii=False))
     elif args.command == "retry":
         print(f"已重新排队 {queue.retry_failed()} 段。")
     elif args.command == "add":
@@ -120,35 +125,28 @@ def run(args):
         count = reindex_missing(queue, STATE, load_encoder(args))
         print(f"本次完成 {count} 段。同一模型产物已存在的索引自动跳过。", flush=True)
     else:
-        from .recorder import record_camera
+        from .collection import collect
 
-        indexer = load_indexer(args) if args.command == "live" else None
         config = camera_connection(args)
-        stop = Event()
-        options = dict(segment_seconds=args.segment_seconds, min_free_bytes=args.min_free_gib * 1024**3,
-                       duration_seconds=args.seconds, stop=stop)
-        print(f"机位 {args.camera}，目标时长 {args.seconds} 秒，数据目录 {queue.root}", flush=True)
-        if args.command == "record":
-            record_camera(config, queue, args.camera, args.modality, **options)
-        else:
-            from .worker import consume
-
-            done = Event()
-            with ThreadPoolExecutor(max_workers=1) as pool:
-                recording = pool.submit(record_camera, config, queue, args.camera, args.modality, **options)
-                recording.add_done_callback(lambda _: done.set())
-                try:
-                    failures = consume(queue, STATE, indexer, producer_done=done)
-                finally:
-                    stop.set()
-                recording.result()
-            return int(bool(failures))
+        seconds = 600 if args.trial else args.seconds
+        mode = "trial" if args.trial else ("timed" if seconds is not None else "continuous")
+        length = f"录制 {seconds} 秒" if seconds is not None else "持续采集到手动停止"
+        print(f"机位 {args.camera}，{length}，数据目录 {queue.root}", flush=True)
+        collect(queue, STATE, config, args.camera, args.modality, seconds=seconds, mode=mode,
+                segment_seconds=args.segment_seconds, min_free_bytes=args.min_free_gib * 1024**3,
+                indexer_factory=(lambda: load_indexer(args)) if args.command == "live" else None)
     return 0
 
 
 if __name__ == "__main__":
     try:
-        sys.exit(run(arguments()))
+        args = arguments()
+        if args.command in {"record", "live", "worker"}:
+            from webapp.paths import STATE
+            from .retention import retention_service
+            with retention_service(STATE):
+                sys.exit(run(args))
+        sys.exit(run(args))
     except KeyboardInterrupt:
         sys.exit("已停止。完成的录像会保留，下次运行 worker 可继续建库。")
     except Exception as error:

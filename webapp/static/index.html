@@ -11,10 +11,12 @@
   <link rel="stylesheet" href="/static/team.css?v=0.4.1">
   <link rel="stylesheet" href="/static/trajectory.css?v=0.5.0">
   <script src="/static/team.js?v=0.4.1" defer></script>
-  <script src="/static/trajectory.js?v=0.7.0" defer></script>
-  <script src="/static/camera-gallery.js?v=0.6.0" defer></script>
+  <script src="/static/trajectory.js?v=0.8.0" defer></script>
+  <script src="/static/camera-gallery.js?v=0.8.0" defer></script>
   <script src="/static/reid-device.js?v=0.7.0" defer></script>
-  <script src="/static/app.js?v=0.7.0" defer></script>
+  <script src="/static/collection.js?v=0.8.0" defer></script>
+  <script src="/static/retention.js?v=0.8.0" defer></script>
+  <script src="/static/app.js?v=0.8.0" defer></script>
 </head>
 <body>
   <a class="skip" href="#workspace">跳到工作区</a>
@@ -44,7 +46,7 @@
     <div id="connection-error" class="notice error" hidden></div>
 
     <section id="page-search" data-page="search" aria-labelledby="search-title">
-      <div class="page-heading"><div><h1 id="search-title">跨模态行人检索</h1><p>选取一张行人图像，在另一模态的图库中寻找候选。</p></div><a class="button quiet" href="#devices"><svg class="icon" aria-hidden="true"><use href="#i-camera"/></svg>从摄像头选取</a></div>
+      <div class="page-heading"><div><h1 id="search-title">跨模态行人检索</h1><p>上传一张行人图，在摄像头录像中查找出现时间，也可选择图片库进行跨模态检索。</p></div><a class="button quiet" href="#devices"><svg class="icon" aria-hidden="true"><use href="#i-camera"/></svg>从摄像头选取</a></div>
       <div class="notice" id="model-notice">正在读取模型与图库配置…</div>
       <div class="retrieval-workspace">
         <aside class="query-pane" aria-label="查询图与检索条件">
@@ -55,7 +57,9 @@
           <div class="two-actions"><button id="upload-query" class="button quiet"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>上传图片</button><button id="choose-sample" class="button quiet">更换样例</button></div>
           <input id="query-file" type="file" accept="image/png,image/jpeg,image/bmp,image/webp" hidden>
           <div class="rule"></div>
-          <label for="search-gallery">目标图库</label><select id="search-gallery"><option value="regdb">RegDB 公开测试图库</option><option value="local">本地手动图库</option></select>
+          <label for="search-gallery">目标图库</label><select id="search-gallery"><option value="camera">摄像头录像图库</option><option value="local">本地手动图库</option><option value="regdb">RegDB 公开测试图库</option></select>
+          <button type="button" class="button primary wide" id="camera-search">在摄像头录像中找人</button>
+          <div id="image-search-settings" hidden>
           <div id="local-gallery-links" hidden>
             <p id="local-gallery-target" class="help"></p>
             <div class="gallery-links"><a class="text-button" data-browse="local" href="?gsource=local&amp;gmod=visible#gallery">浏览手动图库</a><a class="text-button" data-browse="camera" href="?gsource=camera#gallery">查看摄像头最新入库</a></div>
@@ -66,6 +70,7 @@
           <button class="text-button" id="search-device-save" type="button" disabled title="下次启动本工作区的建库任务会采用此偏好，命令行可单独指定">设为工作区默认</button>
           <details class="compare-control"><summary>同图同库模型对照</summary><label for="compare-model">第二个模型</label><select id="compare-model"><option value="">不启用对照</option></select><p class="help">两个模型分别提取特征，使用相同查询与图库。</p></details>
           <button id="run-search" class="button primary wide" disabled><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span>开始检索</span></button>
+          </div>
           <p class="help">相似度用于候选排序，最终结果由人工复核。</p>
         </aside>
         <div class="results-pane">
@@ -80,7 +85,7 @@
     </section>
 
     <section id="page-devices" data-page="devices" aria-labelledby="devices-title" hidden>
-      <div class="page-heading"><div><h1 id="devices-title">设备接入与行人选取</h1><p>实时预览摄像头画面，截图并框选行人，再送入检索或本地图库。</p></div></div>
+      <div class="page-heading"><div><h1 id="devices-title">设备接入与行人选取</h1><p>开始采集后，后台按机位录像、保存行人图。也可单独预览画面并手动截图。</p></div></div>
       <div class="device-workspace">
         <div class="capture-pane"><div class="section-line"><h2 id="capture-title">设备画面</h2><span class="tag" id="camera-state">未连接</span></div>
           <p id="preview-source" class="help" aria-live="polite" hidden></p>
@@ -100,8 +105,17 @@
           </div>
           <div id="local-fields" hidden><label for="camera-select">本机视频设备</label><select id="camera-select"><option value="">连接时选择默认设备</option></select></div>
           <label for="camera-modality">设备真实成像模态</label><select id="camera-modality"><option value="visible">可见光</option><option value="thermal">红外（需真实红外设备）</option></select><label for="camera-label">设备名称</label><input id="camera-label" value="皓视通摄像头" maxlength="80">
-          <div class="two-actions"><button class="button primary" id="connect-camera">连接网络摄像头</button><button class="button quiet" id="stop-camera" disabled>断开</button></div>
-          <p class="help">连接后可实时预览。在采集电脑启动录制和建库后，检测到的行人代表图会累积到录像图库。</p>
+          <div class="two-actions"><button class="button primary" id="connect-camera">开始网络预览</button><button class="button quiet" id="stop-camera" disabled>停止预览</button></div>
+          <section id="collection-controls" hidden aria-labelledby="collection-title">
+            <div class="rule"></div><h3 id="collection-title">录像采集与自动建库</h3>
+            <label for="collection-camera">采集机位编号</label><input id="collection-camera" value="CAM-A" maxlength="32" list="collection-cameras" autocomplete="off" spellcheck="false"><datalist id="collection-cameras"></datalist>
+            <label for="collection-mode">录制模式</label><select id="collection-mode"><option value="continuous">持续录制，直到手动停止</option><option value="trial">试录 10 分钟</option></select>
+            <div class="two-actions"><button type="button" class="button primary" id="collection-start" disabled>开始采集</button><button type="button" class="button quiet" id="collection-stop" disabled>停止采集</button></div>
+            <p class="help" id="collection-state" role="status"></p>
+            <p class="help" id="collection-timing"></p>
+            <p class="help" id="collection-count"></p>
+            <p class="help" id="collection-error" role="alert" hidden></p>
+          </section>
           <a class="text-button" href="?gsource=camera#gallery" target="_blank" rel="noopener">查看摄像头最新入库 ↗</a>
           <button class="button quiet wide" id="take-snapshot" disabled><svg class="icon" aria-hidden="true"><use href="#i-camera"/></svg>截取当前画面</button>
           <button class="button quiet wide" id="resume-preview" hidden>返回实时预览</button>
@@ -111,6 +125,16 @@
           <a class="text-button" id="saved-capture-link" target="_blank" rel="noopener" hidden>在图库查看刚保存的图 ↗</a>
         </aside>
       </div>
+      <form class="tr-card" id="camera-retention" hidden>
+        <h2>采集资料保留时间</h2>
+        <div class="tr-pair">
+          <label>行人图与原始整帧（天）<input name="evidence_days" type="number" min="1" max="3650" required></label>
+          <label>完整录像（天）<input name="video_days" type="number" min="1" max="3650" required></label>
+        </div>
+        <p class="help">缩短期限会清理已到期的采集资料。完整录像到期后，保留期内的行人图仍可打开对应整帧。</p>
+        <button class="button quiet" type="submit" disabled>保存保留时间</button>
+        <span id="retention-message" class="help" role="status"></span>
+      </form>
       <div class="notes-grid"><div><h3>成像类型</h3><p>按设备实际成像方式选择模态。红外补光与热成像设备应分别验证。</p></div><div><h3>网络摄像头</h3><p>可使用海康兼容的 RTSP 主码流或子码流。若连接后无画面，可确认设备已启用 RTSP，并尝试另一条码流。</p></div></div>
     </section>
 
@@ -148,8 +172,12 @@
           <h2>查询条件</h2>
           <label for="tr-photo">行人全身图</label><input id="tr-photo" name="file" type="file" accept="image/*" required>
           <label for="tr-modality">查询图模态</label><select id="tr-modality" name="modality"><option value="visible">可见光</option><option value="thermal">热红外</option></select>
-          <label for="tr-start">开始时间</label><input id="tr-start" type="datetime-local" step="1" required>
-          <label for="tr-end">结束时间</label><input id="tr-end" type="datetime-local" step="1" required>
+          <div id="tr-inherited" class="tr-query-preview" hidden><img id="tr-inherited-img" alt="从首页带入的查询图"><p class="help">已带入首页选中的图，可重新选择文件。</p></div>
+          <label for="tr-window">查询时段</label><select id="tr-window"><option value="recent">最近 10 分钟</option><option value="custom">自定义时段</option></select>
+          <div id="tr-dates" hidden>
+            <label for="tr-start">开始时间</label><input id="tr-start" type="datetime-local" step="1" required disabled>
+            <label for="tr-end">结束时间</label><input id="tr-end" type="datetime-local" step="1" required disabled>
+          </div>
           <label for="tr-model">检索模型</label><select id="tr-model" name="model" required></select>
           <label for="tr-device">人物比对推理设备</label><select id="tr-device" name="device"><option value="auto">自动（兼容时优先 GPU）</option><option value="cpu">CPU</option><option value="gpu">GPU</option></select>
           <p class="help" id="tr-device-info" role="status">等待模型就绪…</p>
@@ -160,7 +188,6 @@
           </details>
           <button class="button primary wide" type="submit">生成候选轨迹</button>
           <label for="tr-history">本账号最近查询</label><select id="tr-history"><option value="">选择历史任务</option></select>
-          <div class="tr-query-preview" id="tr-query-preview" hidden><img id="tr-query-image" alt="本次查询图"></div>
         </form>
         <div class="tr-card tr-map-card">
           <div class="section-line"><h2>机位与路线</h2><span class="muted">虚线表示镜头间推测路段</span></div>
@@ -171,6 +198,7 @@
             <div id="tr-pins" class="tr-pins" aria-label="机位标记"></div>
           </div>
           <p id="tr-point-help" class="help" role="status">可在下方配置机位。点击地图可取点。</p>
+          <div class="tr-query-preview" id="tr-query-preview" hidden><p class="help">以下结果对应的查询图</p><img id="tr-query-image" alt="此次结果对应的查询图"></div>
           <div id="tr-result" class="tr-results" aria-live="polite"><p class="muted">运行查询后显示候选机位、时间和证据图。</p></div>
         </div>
       </div>
@@ -205,7 +233,9 @@
             <div class="tr-downloads"><a class="text-button" id="tr-download-model" hidden>ONNX</a><a class="text-button" id="tr-download-config" hidden>模型 JSON</a><a class="text-button" href="https://github.com/markjenny-guitou/MetaEye-Baseline/blob/main/docs/轨迹回溯.md" target="_blank" rel="noopener">本地建库说明</a></div>
             <label for="tr-bundle-file">选择索引包</label><input id="tr-bundle-file" name="file" type="file" accept=".zip" required>
             <button class="button quiet" type="submit">导入索引</button>
+            <p id="tr-recording-total" class="help"></p>
             <ul id="tr-bundles" class="tr-index-list"></ul>
+            <div id="tr-recording-pages"></div>
           </form>
         </div>
       </details>

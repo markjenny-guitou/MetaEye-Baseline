@@ -4,7 +4,7 @@ from fractions import Fraction
 from io import BytesIO
 from itertools import chain
 
-from PIL import ImageDraw
+from PIL import Image, ImageDraw
 
 
 def check_frame(frame, reference):
@@ -17,7 +17,24 @@ def check_frame(frame, reference):
     raise ValueError("原录像与入库时的帧位置或画面尺寸不一致。")
 
 
-def render_frame(path, reference):
+def _frame_jpeg(image, reference, marked):
+    if image.size != (reference.width, reference.height):
+        raise ValueError("原帧证据尺寸与入库记录不一致。")
+    x1, y1, x2, y2 = reference.bbox
+    if marked:
+        ImageDraw.Draw(image).rectangle((x1, y1, x2 - 1, y2 - 1), outline="#ffbf47",
+                                        width=max(2, image.width // 360))
+    data = BytesIO()
+    image.save(data, "JPEG", quality=90)
+    return data.getvalue()
+
+
+def render_saved_frame(path, reference):
+    with Image.open(path) as image:
+        return _frame_jpeg(image.convert("RGB"), reference, True)
+
+
+def render_frame(path, reference, *, marked=True):
     import av
 
     with av.open(str(path)) as container:
@@ -25,13 +42,7 @@ def render_frame(path, reference):
             if index != reference.index:
                 continue
             check_frame(frame, reference)
-            image = frame.to_image().convert("RGB")
-            x1, y1, x2, y2 = reference.bbox
-            ImageDraw.Draw(image).rectangle((x1, y1, x2 - 1, y2 - 1), outline="#ffbf47",
-                                            width=max(2, image.width // 360))
-            data = BytesIO()
-            image.save(data, "JPEG", quality=90)
-            return data.getvalue()
+            return _frame_jpeg(frame.to_image().convert("RGB"), reference, marked)
     raise ValueError("原录像与入库时的帧位置或画面尺寸不一致。")
 
 

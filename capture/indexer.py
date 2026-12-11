@@ -151,15 +151,13 @@ def extract(video, detector, fps, finish):
 
 
 class VideoIndexer:
-    """Reuse one verified encoder and one detector for multiple completed segments."""
+    """Extract observations for local recordings or export a portable feature index."""
 
-    def __init__(self, encoder_path: Path | None = None, *, encoder=None, reid_device="auto",
+    def __init__(self, encoder_path: Path | None = None, *, encoder=None, encoder_loader=None, reid_device="auto",
                  device="cpu", fps=5, confidence=0.50):
         if not 0.25 <= fps <= 20 or not 0 < confidence <= 1:
             raise ValueError("FPS must be 0.25–20 and confidence must be in (0,1].")
-        if encoder is None:
-            if encoder_path is None:
-                raise ValueError("请选择已登记的 ReID 模型或提供本地模型文件。")
+        if encoder is None and encoder_path is not None:
             path = Path(encoder_path)
             if path.suffix.lower() == ".pt":
                 entry = {"run_path": path.parent, "checkpoint_filename": path.name, "onnx_filename": None}
@@ -169,32 +167,37 @@ class VideoIndexer:
                 raise ValueError("模型文件应为 ONNX 导出或可信的 PyTorch checkpoint。")
             encoder = load_reid(entry, reid_device, path.parent)
         self.encoder = encoder
-        self.model_sha = self.encoder.metadata["model_sha256"]
+        self.encoder_loader = encoder_loader
+        self.model_sha = encoder.metadata["model_sha256"] if encoder is not None else None
         self.detector = PedestrianDetector(device, confidence)
         self.fps = fps
         self.confidence = confidence
 
     def build(self, video: Path, output: Path, *, camera: str, modality: str, start: datetime,
               recording_id: str | None = None) -> str:
-        """Write one complete ZIP atomically. A managed recording uses the v2 protocol."""
+        """Local detections are independent of weights. Offline exports retain their feature contract."""
         if start.utcoffset() is None:
             raise ValueError("Recording start must include its time zone.")
         video, output = Path(video), Path(output)
         if output.exists():
             raise FileExistsError(f"Output already exists: {output}")
         output.parent.mkdir(parents=True, exist_ok=True)
-        version = 2 if recording_id is not None else 1
+        version = 3 if recording_id is not None else 1
+        if version == 1 and self.encoder is None:
+            raise ValueError("离线特征索引需要已登记的模型或本地权重。")
+        model_sha = self.model_sha if version == 1 else None
         key = [file_digest(video), camera, modality, start.isoformat(), self.fps,
-               self.confidence, self.model_sha, version]
+               self.confidence, model_sha, version]
         if recording_id is not None:
             key.append(recording_id)
         bundle_id = hashlib.sha256(json.dumps(key).encode()).hexdigest()
         manifest = {"version": version, "id": bundle_id, "source_name": video.name,
-                    "camera": camera, "modality": modality, "model_sha256": self.model_sha,
-                    "start": start.isoformat(), "tracks": [],
-                    "inference": {key: self.encoder.info[key] for key in ("backend", "device", "device_name")}}
+                    "camera": camera, "modality": modality, "model_sha256": model_sha,
+                    "start": start.isoformat(), "tracks": []}
         if recording_id is not None:
             manifest["recording_id"] = recording_id
+        else:
+            manifest["inference"] = {key: self.encoder.info[key] for key in ("backend", "device", "device_name")}
 
         with TemporaryDirectory(dir=output.parent) as directory:
             temporary = Path(directory)
@@ -204,7 +207,7 @@ class VideoIndexer:
             def finish(tracks):
                 nonlocal image_bytes
                 for track in tracks:
-                    if track.count < 2 or track.end <= track.start:
+                    if recording_id is None and (track.count < 2 or track.end <= track.start):
                         continue
                     representative = track.samples[0]
                     image_bytes += len(representative.crop)
@@ -212,11 +215,12 @@ class VideoIndexer:
                         raise ValueError("Index is too large; split the recording into shorter segments.")
                     image_path = temporary / f"{len(ready)}.jpg"
                     image_path.write_bytes(representative.crop)
-                    row = {"start": track.start, "end": track.end, "snapshot": representative.moment,
-                           "embedding": track_feature(self.encoder, (s.crop for s in track.samples), temporary).tolist()}
-                    if version == 2:
+                    row = {"start": track.start, "end": track.end, "snapshot": representative.moment}
+                    if recording_id is not None:
                         row["frame"] = representative.frame.model_dump()
                         row["sample_frames"] = [s.frame.model_dump() for s in track.samples]
+                    else:
+                        row["embedding"] = track_feature(self.encoder, (s.crop for s in track.samples), temporary).tolist()
                     ready.append((row, image_path))
 
             manifest["duration"] = extract(video, self.detector, self.fps, finish)

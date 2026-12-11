@@ -1,6 +1,6 @@
 """Record a single local RTSP video stream independently of the browser preview."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 import math
@@ -12,6 +12,7 @@ from uuid import uuid4
 import av
 
 from .queue import capture_metadata
+from .sessions import RecordingSessions
 
 
 class RecordingError(RuntimeError):
@@ -106,7 +107,7 @@ class _SegmentWriter:
             raise RecordingError("完成本地录像失败，已停止采集。") from None
 
 
-def _record_session(url, queue, camera, modality, segment_seconds, min_free_bytes, stopped):
+def _record_session(url, queue, camera, modality, segment_seconds, min_free_bytes, stopped, job):
     session = uuid4().hex
     writer = None
     anchor_pts = None
@@ -149,6 +150,7 @@ def _record_session(url, queue, camera, modality, segment_seconds, min_free_byte
                                             session, stream, pts)
                     last_key_pts = pts
                 writer.write(packet)
+                job.received()
         finally:
             if writer is not None:
                 writer.finish()
@@ -157,7 +159,7 @@ def _record_session(url, queue, camera, modality, segment_seconds, min_free_byte
 
 
 def record_camera(config, queue, camera, modality, *, segment_seconds=10.0,
-                  min_free_bytes=2 * 1024**3, stop=None, duration_seconds=None):
+                  min_free_bytes=2 * 1024**3, stop=None, duration_seconds=None, job=None):
     """Block until stopped; finished segments are published atomically for the worker."""
     capture_metadata(camera, modality, datetime.now(timezone.utc))
     if not math.isfinite(segment_seconds) or segment_seconds <= 0:
@@ -171,18 +173,21 @@ def record_camera(config, queue, camera, modality, *, segment_seconds=10.0,
     end = time.monotonic() + duration_seconds if duration_seconds is not None else math.inf
 
     def stopped():
-        return event.is_set() or time.monotonic() >= end
+        return event.is_set() or time.monotonic() >= end or job.stopping()
 
-    with queue.recorder_lock(camera):
+    context = nullcontext(job) if job else RecordingSessions(queue).open(camera, duration_seconds, "cli")
+    with context as job:
+        job.begin_stream(duration_seconds)
         failures = 0
         while not stopped():
             _check_disk(queue, min_free_bytes)
             opened = time.monotonic()
             try:
-                _record_session(url, queue, camera, modality, segment_seconds, min_free_bytes, stopped)
+                _record_session(url, queue, camera, modality, segment_seconds, min_free_bytes, stopped, job)
             except StreamInterrupted:
                 if stopped():
                     break
+                job.set_state("reconnecting")
                 if time.monotonic() - opened > max(60, 3 * segment_seconds):
                     failures = 0
                 failures += 1

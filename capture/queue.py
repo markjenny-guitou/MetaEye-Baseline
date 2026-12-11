@@ -13,6 +13,10 @@ import sqlite3
 from uuid import uuid4
 
 
+class QueueBusy(RuntimeError):
+    """An operating-system lock is owned by another recorder or worker."""
+
+
 @dataclass(frozen=True)
 class Segment:
     id: str
@@ -114,13 +118,18 @@ class SegmentQueue:
             identity = json.dumps([camera, modality, start.isoformat(), digest.hexdigest()])
             key = hashlib.sha256(identity.encode()).hexdigest()
             segment = self._new_segment(key, camera, modality, start, source.suffix.lower(), None)
-            with self._db() as db:
+            with self.registration_lock(key), self._db() as db:
+                # An explicit re-import can restore a video after its original retention window.
+                from .retention import forget_progress
+                forget_progress(self.root, key)
                 db.execute("BEGIN IMMEDIATE")
                 row = db.execute("SELECT * FROM segments WHERE id=?", (key,)).fetchone()
                 if row:
                     existing = self._segment(row)
-                    if not existing.path.is_file():
+                    if not existing.path.is_file() or row["state"] == "expired":
                         os.replace(temporary, existing.path)
+                    if row["state"] == "expired":
+                        db.execute("UPDATE segments SET state='pending',error=NULL WHERE id=?", (key,))
                     return existing
                 os.replace(temporary, segment.path)
                 self._insert(db, segment, "pending")
@@ -136,9 +145,20 @@ class SegmentQueue:
                 guard.execute("BEGIN IMMEDIATE")
             except sqlite3.OperationalError as error:
                 if error.sqlite_errorname in {"SQLITE_BUSY", "SQLITE_LOCKED"}:
-                    raise RuntimeError("同一工作区已有相同任务正在运行。") from None
+                    raise QueueBusy("同一工作区已有相同任务正在运行。") from None
                 raise
             yield
+
+    def registration_lock(self, recording):
+        if not re.fullmatch(r"(?:[a-f0-9]{32}|[a-f0-9]{64})", recording):
+            raise ValueError("无效的录像段编号。")
+        return self._lock("registration-" + recording[:2])
+
+    def media_lock(self, bundle):
+        if not re.fullmatch(r"[a-f0-9]{64}", bundle):
+            raise ValueError("无效的录像索引编号。")
+        # Recompute and expiry of the same bundle are exclusive, with bounded lock files over time.
+        return self._lock("media-" + bundle[:2])
 
     @contextmanager
     def worker_lock(self):
@@ -194,6 +214,11 @@ class SegmentQueue:
     def retry_failed(self):
         with self._db() as db:
             return db.execute("UPDATE segments SET state='pending',error=NULL WHERE state='failed'").rowcount
+
+    def camera_backlog(self, camera):
+        with self._db() as db:
+            return db.execute("""SELECT 1 FROM segments WHERE camera=?
+                AND state IN ('pending','processing') LIMIT 1""", (camera,)).fetchone() is not None
 
     def status(self):
         with self._db() as db:

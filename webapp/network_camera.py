@@ -40,14 +40,15 @@ class CameraInput(BaseModel):
 
 
 class CameraPreview:
-    def __init__(self, url):
+    def __init__(self, config):
+        self.config = config
         self.token = secrets.token_urlsafe(24)
         self.stop = threading.Event()
         self.lock = threading.Lock()
         self.last_client = time.monotonic()
         self.frame = None
         self.failure = None
-        self.worker = threading.Thread(target=self.read, args=(url,), daemon=True)
+        self.worker = threading.Thread(target=self.read, args=(config.rtsp_url(),), daemon=True)
 
     def read(self, url):
         sequence = 0
@@ -85,6 +86,7 @@ class CameraPreview:
             with self.lock:
                 self.failure = message
                 self.frame = None
+                self.config = None
 
 
 active_preview = None
@@ -94,11 +96,11 @@ preview_lock = threading.Lock()
 @router.post("", status_code=202)
 def start_preview(config: CameraInput, response: Response):
     global active_preview
-    url = config.rtsp_url()
+    config.rtsp_url()
     with preview_lock:
         if active_preview is not None and active_preview.worker.is_alive():
             raise HTTPException(409, "已有网络摄像头预览正在运行或断开中，请稍后再试。")
-        preview = CameraPreview(url)
+        preview = CameraPreview(config)
         preview.worker.start()
         active_preview = preview
     response.headers.update(UNCACHED)
