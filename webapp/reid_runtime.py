@@ -42,6 +42,18 @@ def _stamp(path):
     return stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino
 
 
+def registry_revision(entry):
+    """Cheap identity for detecting a changed registration before the next feature batch."""
+    revision = []
+    for path in artifact_paths(entry):
+        try:
+            stamp = _stamp(path) if path is not None else None
+        except FileNotFoundError:
+            stamp = None
+        revision.append((path, stamp))
+    return entry["id"], entry.get("onnx_gpu") is True, tuple(revision)
+
+
 @lru_cache(maxsize=64)
 def _digest(path, stamp):
     with path.open("rb") as stream:

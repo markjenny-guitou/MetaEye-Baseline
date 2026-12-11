@@ -60,6 +60,7 @@ window.MetaEyeCollection = (() => {
     }
     field('collection-count').textContent = data.camera + ' 累计已入库 ' + data.images +
       ' 张行人代表图，当前保留 ' + data.retained + ' 张';
+    window.MetaEyeCaptureSettings.renderWorker(data.last_worker_settings);
     buttons(true);
   }
 
@@ -92,6 +93,7 @@ window.MetaEyeCollection = (() => {
     activeJob = null;
     buttons(false);
     if (enabled) {
+      window.MetaEyeCaptureSettings.open();
       field('collection-state').textContent = '正在读取机位状态…';
       field('collection-count').textContent = '';
       field('collection-timing').textContent = '';
@@ -110,17 +112,15 @@ window.MetaEyeCollection = (() => {
     note('');
     try {
       if (start) {
-        const address = field('camera-address').value.trim();
-        const port = Number(field('camera-port').value);
-        const channel = Number(field('camera-channel').value);
-        const username = field('camera-user').value.trim();
+        await window.MetaEyeCaptureSettings.saveEdits();
+        const connection = cameraConnectionFields();
         const password = field('camera-password');
         const body = {camera: id, modality: field('camera-modality').value, mode: field('collection-mode').value};
         if (password.value) {
-          body.connection = {address, port, channel, username, password: password.value};
+          body.connection = {...connection, password: password.value};
           password.value = '';
-        } else if (networkPreview && networkPreview.address === address && networkPreview.port === port &&
-                   networkPreview.channel === channel && networkPreview.username === username) {
+        } else if (networkPreview && Object.entries(connection).every(([key, value]) =>
+                   networkPreview.connection[key] === value)) {
           body.preview = networkPreview.id;
         } else {
           throw new Error('请填入这台摄像头的密码，或先连接它的网络预览。');

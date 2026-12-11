@@ -3,13 +3,14 @@
 from datetime import datetime, timezone
 import io
 from ipaddress import IPv4Address, IPv4Network
+import re
 import secrets
 import threading
 import time
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import av
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, SecretStr
 
@@ -24,19 +25,30 @@ UNCACHED = {"Cache-Control": "no-store", "Cross-Origin-Resource-Policy": "same-o
 class CameraInput(BaseModel):
     address: IPv4Address
     port: int = Field(default=554, ge=1, le=65535)
-    channel: int = Field(default=101, ge=101, le=102)
+    channel: int | None = Field(default=None, ge=1)
+    stream_path: str | None = Field(default=None, max_length=1024, repr=False)
     username: str = Field(min_length=1, max_length=128)
     password: SecretStr = Field(min_length=1, max_length=256)
 
     def rtsp_url(self):
         if not any(self.address in network for network in LOCAL_NETWORKS):
             raise HTTPException(422, "请输入局域网内摄像头的 IPv4 地址。")
+        if self.stream_path is None:
+            target = f"/Streaming/Channels/{self.channel or 101}"
+        else:
+            if self.channel is not None:
+                raise HTTPException(422, "请选择通道编号或自定义取流路径。")
+            path = self.stream_path
+            decoded = unquote(path)
+            if (not path.startswith("/") or decoded.startswith("//") or "#" in path or "\\" in decoded
+                    or any(ord(char) < 32 or ord(char) == 127 for char in decoded)
+                    or re.search(r"%(?![0-9a-fA-F]{2})", path)):
+                raise HTTPException(422, "取流路径须以单个 / 开头，可包含设备的查询参数。")
+            # Append the origin-relative target to the validated address. Never resolve it as a new URL.
+            target = quote(path, safe="/?&=:+,@!$'()*;%-._~")
         username = quote(self.username, safe="")
         password = quote(self.password.get_secret_value(), safe="")
-        return (
-            f"rtsp://{username}:{password}@{self.address}:{self.port}"
-            f"/Streaming/Channels/{self.channel}"
-        )
+        return f"rtsp://{username}:{password}@{self.address}:{self.port}{target}"
 
 
 class CameraPreview:
@@ -93,9 +105,16 @@ active_preview = None
 preview_lock = threading.Lock()
 
 
-@router.post("", status_code=202)
-def start_preview(config: CameraInput, response: Response):
+@router.post("", status_code=202, openapi_extra={"requestBody": {
+    "required": True, "content": {"application/json": {"schema": CameraInput.model_json_schema()}}
+}})
+async def start_preview(request: Request, response: Response):
     global active_preview
+    # Validation errors can contain the original input, including credentials in custom queries.
+    try:
+        config = CameraInput.model_validate(await request.json())
+    except ValueError:
+        raise HTTPException(422, "请核对地址、端口、通道或取流路径以及设备登录信息。") from None
     config.rtsp_url()
     with preview_lock:
         if active_preview is not None and active_preview.worker.is_alive():

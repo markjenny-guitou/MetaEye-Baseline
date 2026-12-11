@@ -14,6 +14,8 @@ from starlette.concurrency import run_in_threadpool
 
 from capture.queue import SegmentQueue
 from capture.sessions import RecordingSessions
+from capture.settings import CaptureSettings, last_worker_settings, read_settings, save_settings
+from .model_registry import models
 from .network_camera import CameraInput, get_preview
 from .paths import ROOT
 from .trajectory_store import trajectory_db
@@ -86,6 +88,20 @@ def start_job(workspace, spec):
 def create_router(workspace):
     router = APIRouter(prefix="/api/collection")
 
+    @router.get("/settings")
+    def settings():
+        entries = [{"id": model["id"], "name": model["name"], "stage": model["stage"],
+                    "ready": model["trajectory_ready"]} for model in models()]
+        return {"settings": read_settings(workspace()), "models": entries}
+
+    @router.put("/settings")
+    def update_settings(body: CaptureSettings):
+        root = workspace()
+        if body.model and body.model != read_settings(root).model and not any(m["id"] == body.model for m in models()):
+            raise HTTPException(422, "所选模型未登记，请刷新后重选。")
+        save_settings(root, body)
+        return body
+
     @router.get("/status")
     def status(camera: str = Query(pattern=CAMERA_ID)):
         root = workspace()
@@ -93,7 +109,7 @@ def create_router(workspace):
         with trajectory_db(root) as db:
             count, retained = db.execute("""SELECT COALESCE(SUM(t.images),0),COALESCE(SUM(b.tracks),0)
                 FROM bundles b JOIN bundle_image_totals t ON t.bundle=b.id WHERE b.camera=?""", (camera,)).fetchone()
-        return {"camera": camera, "images": count, "retained": retained,
+        return {"camera": camera, "images": count, "retained": retained, "last_worker_settings": last_worker_settings(root),
                 "job": sessions.status(camera), "detector": sessions.detector_status(camera), "cameras": sessions.cameras()}
 
     @router.post("/start", status_code=202)

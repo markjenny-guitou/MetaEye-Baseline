@@ -13,6 +13,7 @@ import av
 
 from metaeye.trajectory_schema import Bundle, FrameRef, MAX_ARCHIVE, MAX_EXPANDED_ARCHIVE, MAX_TRACKS
 from webapp.reid_runtime import load_reid
+from .detection_options import DEFAULT_MIN_HEIGHT_RATIO, DEFAULT_MIN_WIDTH_RATIO
 from .detector import PedestrianDetector
 from .track_features import crop_jpeg, track_feature
 
@@ -132,7 +133,8 @@ class VideoIndexer:
     """Extract observations for local recordings or export a portable feature index."""
 
     def __init__(self, encoder_path: Path | None = None, *, encoder=None, encoder_loader=None, reid_device="auto",
-                 device="cpu", fps=5, confidence=0.50):
+                 device="auto", fps=5, confidence=0.50, min_width_ratio=DEFAULT_MIN_WIDTH_RATIO,
+                 min_height_ratio=DEFAULT_MIN_HEIGHT_RATIO, settings_reader=None):
         if not 0.25 <= fps <= 20 or not 0 < confidence <= 1:
             raise ValueError("FPS must be 0.25–20 and confidence must be in (0,1].")
         if encoder is None and encoder_path is not None:
@@ -140,16 +142,28 @@ class VideoIndexer:
             if path.suffix.lower() == ".pt":
                 entry = {"run_path": path.parent, "checkpoint_filename": path.name, "onnx_filename": None}
             elif path.suffix.lower() == ".onnx":
-                entry = {"run_path": path.parent, "onnx_filename": path.name}
+                # An explicit file pins the feature version. Probe that exact graph on
+                # the requested backend; sibling training checkpoints are independent.
+                entry = {"run_path": path.parent, "onnx_filename": path.name,
+                         "checkpoint_filename": None, "onnx_gpu": True}
             else:
                 raise ValueError("模型文件应为 ONNX 导出或可信的 PyTorch checkpoint。")
             encoder = load_reid(entry, reid_device, path.parent)
         self.encoder = encoder
         self.encoder_loader = encoder_loader
+        self.settings_reader = settings_reader
         self.model_sha = encoder.metadata["model_sha256"] if encoder is not None else None
-        self.detector = PedestrianDetector(device, confidence)
+        self.detector = PedestrianDetector(device, confidence, min_width_ratio=min_width_ratio,
+                                          min_height_ratio=min_height_ratio)
         self.fps = fps
-        self.confidence = confidence
+
+    @property
+    def confidence(self):
+        return self.detector.confidence
+
+    @confidence.setter
+    def confidence(self, value):
+        self.detector.confidence = value
 
     def build(self, video: Path, output: Path, *, camera: str, modality: str, start: datetime,
               recording_id: str | None = None) -> str:
@@ -165,7 +179,7 @@ class VideoIndexer:
             raise ValueError("离线特征索引需要已登记的模型或本地权重。")
         model_sha = self.model_sha if version == 1 else None
         key = [file_digest(video), camera, modality, start.isoformat(), self.fps,
-               self.confidence, model_sha, version]
+               self.confidence, model_sha, version, self.detector.min_width_ratio, self.detector.min_height_ratio]
         if recording_id is not None:
             key.append(recording_id)
         bundle_id = hashlib.sha256(json.dumps(key).encode()).hexdigest()

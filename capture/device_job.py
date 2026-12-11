@@ -1,5 +1,4 @@
 """Local worker launched by the device page. Read credentials once from a pipe."""
-from argparse import Namespace
 import json
 import os
 import sys
@@ -18,12 +17,11 @@ def main():
     with sys.stdin.buffer as pipe:
         spec = json.loads(pipe.readline(16384))
     config = CameraInput.model_validate(spec.pop("connection"))
-    args = Namespace(model=None, reid_device=None, device=None, fps=5.0, confidence=0.50)
     try:
         with retention_service(STATE):
             collect(SegmentQueue(STATE / "capture"), STATE, config, spec["camera"], spec["modality"],
                     seconds=600 if spec["mode"] == "trial" else None, mode=spec["mode"],
-                    origin="web", job_id=spec["id"], indexer_factory=lambda: load_indexer(args))
+                    origin="web", job_id=spec["id"], indexer_factory=load_indexer)
     except QueueBusy:
         return 4
     except Exception:

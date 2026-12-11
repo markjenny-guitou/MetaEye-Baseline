@@ -456,23 +456,38 @@ function closeNetworkPreview(id) {
   return fetch(`/api/network-camera/${id}`, {method: 'DELETE', keepalive: true}).catch(() => {});
 }
 
-async function connectNetworkCamera(attempt) {
+function cameraConnectionFields() {
   const address = $('camera-address').value.trim();
   const port = Number($('camera-port').value);
   const username = $('camera-user').value.trim();
-  const passwordField = $('camera-password');
-  if (!address || !username || !passwordField.value) throw new Error('请填写摄像头 IP、设备用户名及密码。');
+  if (!address || !username) throw new Error('请填写摄像头 IP 和设备用户名。');
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('RTSP 端口须为 1 到 65535 的整数。');
-  const channel = Number($('camera-channel').value);
-  const source = `网络摄像头 ${address}:${port} / 码流 ${channel}`;
+  const mode = $('camera-channel').value;
+  if (mode === 'path') {
+    const stream_path = $('camera-path').value.trim();
+    if (!stream_path.startsWith('/') || stream_path.startsWith('//')) throw new Error('请输入以单个 / 开头的设备取流路径。');
+    return {address, port, username, stream_path};
+  }
+  const channel = Number(mode === 'number' ? $('camera-number').value : mode);
+  if (!Number.isSafeInteger(channel) || channel < 1) throw new Error('通道编号须为正整数。');
+  return {address, port, username, channel};
+}
+
+async function connectNetworkCamera(attempt) {
+  const connection = cameraConnectionFields();
+  const passwordField = $('camera-password');
+  if (!passwordField.value) throw new Error('请填写摄像头密码。');
+  // The source label follows a screenshot into the gallery. Keep custom paths and query strings private.
+  const stream = connection.channel ? '码流 ' + connection.channel : '自定义码流';
+  const source = `网络摄像头 ${connection.address}:${connection.port} / ${stream}`;
   $('camera-state').textContent = '正在连接';
   setPreviewSource(`连接目标：${source}`);
   $('device-message').textContent = '正在连接摄像头并等待第一帧…';
-  const body = JSON.stringify({address, port, channel, username, password: passwordField.value});
+  const body = JSON.stringify({...connection, password: passwordField.value});
   passwordField.value = '';
   const {id} = await api('/api/network-camera', {method: 'POST', headers: {'Content-Type': 'application/json'}, body});
   if (attempt !== cameraAttempt) { await closeNetworkPreview(id); return; }
-  const preview = {id, source, address, port, channel, username, frame: 0, timer: null, lastFrameAt: performance.now()};
+  const preview = {id, source, connection, frame: 0, timer: null, lastFrameAt: performance.now()};
   networkPreview = preview;
   await pollNetworkCamera(preview);
 }
@@ -558,11 +573,11 @@ function changeCameraType() {
   $('network-fields').hidden = !network;
   $('local-fields').hidden = network;
   const label = $('camera-label');
-  if (['皓视通摄像头', '本机摄像头'].includes(label.value)) {
-    label.value = network ? '皓视通摄像头' : '本机摄像头';
+  if (['网络摄像头', '本机摄像头'].includes(label.value)) {
+    label.value = network ? '网络摄像头' : '本机摄像头';
   }
   $('camera-password').value = '';
-    $('connect-camera').textContent = network ? '开始网络预览' : '开始本机预览';
+  $('connect-camera').textContent = network ? '开始网络预览' : '开始本机预览';
   $('device-message').textContent = network ? '填写设备账号后连接，画面在本机预览。' : '浏览器将请求本机摄像头权限。';
 }
 
@@ -787,6 +802,11 @@ $('gallery-upload').addEventListener('click', () => $('gallery-file').click());
 $('gallery-file').addEventListener('change', guarded(async (event) => { const file = event.target.files[0]; if (!file) return; try { await uploadImage(file, {modality: $('gallery-modality').value, gallery: true}); $('gallery-source').value = 'local'; state.galleryPage = 1; await loadGallery(); toast('已按当前筛选模态添加到本地图库。'); } finally { event.target.value = ''; } }));
 $('refresh-diagnostics').addEventListener('click', loadDiagnostics);
 $('camera-type').addEventListener('change', changeCameraType);
+$('camera-channel').addEventListener('change', () => {
+  const mode = $('camera-channel').value;
+  $('camera-number-field').hidden = mode !== 'number';
+  $('camera-path-field').hidden = mode !== 'path';
+});
 $('camera-password').addEventListener('keydown', (event) => {
   if (event.key === 'Enter' && !$('connect-camera').disabled) $('connect-camera').click();
 });

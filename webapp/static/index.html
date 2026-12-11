@@ -14,9 +14,10 @@
   <script src="/static/trajectory.js?v=0.8.0" defer></script>
   <script src="/static/camera-gallery.js?v=0.8.0" defer></script>
   <script src="/static/reid-device.js?v=0.9.0" defer></script>
-  <script src="/static/collection.js?v=0.8.1" defer></script>
+  <script src="/static/capture-settings.js?v=1" defer></script>
+  <script src="/static/collection.js?v=0.9.0" defer></script>
   <script src="/static/retention.js?v=0.8.0" defer></script>
-  <script src="/static/app.js?v=0.8.0" defer></script>
+  <script src="/static/app.js?v=0.9.0" defer></script>
 </head>
 <body>
   <a class="skip" href="#workspace">跳到工作区</a>
@@ -98,22 +99,43 @@
             <label for="camera-address">摄像头 IP</label><input id="camera-address" value="192.168.1.64" spellcheck="false" inputmode="decimal" maxlength="15">
             <div class="camera-address-fields">
               <div><label for="camera-port">RTSP 端口</label><input id="camera-port" type="number" value="554" min="1" max="65535" step="1"></div>
-              <div><label for="camera-channel">视频码流</label><select id="camera-channel"><option value="101">主码流（101）</option><option value="102">子码流（102）</option></select></div>
+              <div><label for="camera-channel">视频码流</label><select id="camera-channel"><option value="101">主码流（101）</option><option value="102">子码流（102）</option><option value="number">其他通道编号</option><option value="path">自定义取流路径</option></select></div>
             </div>
+            <div id="camera-number-field" hidden><label for="camera-number">通道编号</label><input id="camera-number" type="number" min="1" step="1" placeholder="例如 201"></div>
+            <div id="camera-path-field" hidden><label for="camera-path">设备取流路径（可带查询参数）</label><input id="camera-path" type="text" autocomplete="off" spellcheck="false" maxlength="1024" placeholder="/cam/realmonitor?channel=2&amp;subtype=0"></div>
             <label for="camera-user">设备用户名</label><input id="camera-user" value="admin" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="128">
             <label for="camera-password">设备密码</label><input id="camera-password" type="password" placeholder="摄像头管理页的登录密码" autocomplete="off" maxlength="256">
           </div>
           <div id="local-fields" hidden><label for="camera-select">本机视频设备</label><select id="camera-select"><option value="">连接时选择默认设备</option></select></div>
-          <label for="camera-modality">设备真实成像模态</label><select id="camera-modality"><option value="visible">可见光</option><option value="thermal">红外（需真实红外设备）</option></select><label for="camera-label">设备名称</label><input id="camera-label" value="皓视通摄像头" maxlength="80">
+          <label for="camera-modality">设备真实成像模态</label><select id="camera-modality"><option value="visible">可见光</option><option value="thermal">红外（需真实红外设备）</option></select><label for="camera-label">设备名称</label><input id="camera-label" value="网络摄像头" maxlength="80">
           <div class="two-actions"><button class="button primary" id="connect-camera">开始网络预览</button><button class="button quiet" id="stop-camera" disabled>停止预览</button></div>
           <section id="collection-controls" hidden aria-labelledby="collection-title">
             <div class="rule"></div><h3 id="collection-title">录像采集与自动建库</h3>
             <label for="collection-camera">采集机位编号</label><input id="collection-camera" value="CAM-A" maxlength="32" list="collection-cameras" autocomplete="off" spellcheck="false"><datalist id="collection-cameras"></datalist>
             <label for="collection-mode">录制模式</label><select id="collection-mode"><option value="continuous">持续录制，直到手动停止</option><option value="trial">试录 10 分钟</option></select>
+            <details id="collection-settings-panel"><summary>工作区建库设置</summary>
+              <form id="collection-settings">
+                <fieldset disabled>
+                  <label>建库使用的人物比对模型<select name="model"></select></label>
+                  <div class="tr-pair">
+                    <label>每秒检测帧数<input name="fps" type="number" min="0.25" max="20" step="any" required></label>
+                    <label>检测置信度<input name="confidence" type="number" min="0" max="1" step="any" required></label>
+                  </div>
+                  <div class="tr-pair">
+                    <label>最小框宽（画面宽度 %）<input name="min_width_ratio" type="number" min="0" max="100" step="any" required></label>
+                    <label>最小框高（画面高度 %）<input name="min_height_ratio" type="number" min="0" max="100" step="any" required></label>
+                  </div>
+                  <p class="help">设为 0 可关闭对应尺寸过滤。保存后，共享建库进程从下一段录像起使用新设置；命令行显式参数优先。</p>
+                  <button type="submit" class="button quiet">保存建库设置</button>
+                </fieldset>
+              </form>
+            </details>
+            <p class="help" id="collection-settings-note" role="status"></p>
             <div class="two-actions"><button type="button" class="button primary" id="collection-start" disabled>开始采集</button><button type="button" class="button quiet" id="collection-stop" disabled>停止采集</button></div>
             <p class="help" id="collection-state" role="status"></p>
             <p class="help" id="collection-timing"></p>
             <p class="help" id="collection-detector" hidden></p>
+            <p class="help" id="collection-applied" hidden></p>
             <p class="help" id="collection-count"></p>
             <p class="help" id="collection-error" role="alert" hidden></p>
           </section>
@@ -136,7 +158,7 @@
         <button class="button quiet" type="submit" disabled>保存保留时间</button>
         <span id="retention-message" class="help" role="status"></span>
       </form>
-      <div class="notes-grid"><div><h3>成像类型</h3><p>按设备实际成像方式选择模态。红外补光与热成像设备应分别验证。</p></div><div><h3>网络摄像头</h3><p>可使用海康兼容的 RTSP 主码流或子码流。若连接后无画面，可确认设备已启用 RTSP，并尝试另一条码流。</p></div></div>
+      <div class="notes-grid"><div><h3>成像类型</h3><p>按设备实际成像方式选择模态。红外补光与热成像设备应分别验证。</p></div><div><h3>网络摄像头</h3><p>按设备说明选择 RTSP 通道或填写取流路径。若无画面，请核对设备是否启用 RTSP，以及当前账号能否读取该通道。</p></div></div>
     </section>
 
     <section id="page-gallery" data-page="gallery" aria-labelledby="gallery-title" hidden>

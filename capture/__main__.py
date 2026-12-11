@@ -27,7 +27,10 @@ def arguments():
     for command in (live, record):
         command.add_argument("--address", required=True, help="摄像机的局域网 IPv4 地址")
         command.add_argument("--port", type=int, default=554)
-        command.add_argument("--channel", type=int, choices=[101, 102], default=101)
+        stream = command.add_mutually_exclusive_group()
+        stream.add_argument("--channel", type=int, help="设备通道编号（默认 101，可选 102、201 等）")
+        stream.add_argument("--prompt-stream-path", action="store_true",
+                            help="交互输入自定义 RTSP 路径和可选查询参数，输入内容不回显")
         command.add_argument("--username", default="admin")
         duration = command.add_mutually_exclusive_group()
         duration.add_argument("--trial", action="store_true", help="试录 10 分钟")
@@ -40,8 +43,10 @@ def arguments():
         command.add_argument("--reid-device", choices=["auto", "cpu", "gpu"],
                              help="行人比对设备；默认使用工作台偏好（初始为 auto）")
     for command in (live, worker):
-        command.add_argument("--fps", type=float, default=5.0)
-        command.add_argument("--confidence", type=float, default=0.50)
+        command.add_argument("--fps", type=float, help="每秒检测帧数，默认读取工作区设置")
+        command.add_argument("--confidence", type=float, help="行人检测置信度，默认读取工作区设置")
+        command.add_argument("--min-width-ratio", type=float, help="行人框最小宽度占原帧宽度的比例，0 关闭")
+        command.add_argument("--min-height-ratio", type=float, help="行人框最小高度占原帧高度的比例，0 关闭")
         command.add_argument("--device", choices=["cpu", "cuda"], help="行人检测设备，默认自动选择；CUDA 显存不足时改用 CPU")
     worker.add_argument("--drain", action="store_true", help="处理完当前积压后退出")
     add.add_argument("video", type=Path)
@@ -49,36 +54,40 @@ def arguments():
     return parser.parse_args()
 
 
-def load_encoder(args):
+def load_encoder(args=None, settings=None):
     from webapp.model_registry import models
     from webapp.paths import STATE
     from webapp.reid_preferences import read_preference
     from webapp.reid_runtime import load_reid
+    from .settings import read_settings, select_model, with_overrides
 
-    available = [entry for entry in models() if entry["trajectory_ready"]]
-    if args.model:
-        available = [entry for entry in available if entry["id"] == args.model]
-    if len(available) != 1:
-        choices = ", ".join(entry["id"] for entry in available)
-        raise ValueError(f"请用 --model 选择已登记的模型：{choices}" if choices else
-                         "没有匹配且就绪的 ReID 模型，请检查模型登记和权重文件。")
-    chosen = available[0]
+    if settings is None:
+        settings = with_overrides(read_settings(STATE), args)
+    chosen = select_model(models(), settings.model)
     encoder = load_reid(chosen, getattr(args, "reid_device", None) or read_preference(STATE), STATE / "features")
     info = encoder.info
+    info["model_id"] = chosen["id"]
     print(f"ReID 模型 {chosen['id']}，{info['backend']} / {info['device_name']}，"
           f"SHA-256 {info['model_sha256']}。{info.get('reason', '')}", flush=True)
     return encoder
 
 
-def load_indexer(args):
+def load_indexer(args=None):
     from functools import partial
+    from webapp.paths import STATE
     from .indexer import VideoIndexer
+    from .settings import read_settings, with_overrides
     import torch
 
-    device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
+    def settings_reader():
+        return with_overrides(read_settings(STATE), args)
+
+    settings = settings_reader()
+    device = getattr(args, "device", None) or "auto"
     torch.set_num_threads(4)
-    indexer = VideoIndexer(encoder_loader=partial(load_encoder, args), device=device, fps=args.fps,
-                           confidence=args.confidence)
+    indexer = VideoIndexer(encoder_loader=partial(load_encoder, args), settings_reader=settings_reader,
+                           device=device, fps=settings.fps, confidence=settings.confidence,
+                           min_width_ratio=settings.min_width_ratio, min_height_ratio=settings.min_height_ratio)
     print(f"行人检测设备 {indexer.detector.device}", flush=True)
     return indexer
 
@@ -90,12 +99,13 @@ def camera_connection(args):
     capture_metadata(args.camera, args.modality, datetime.now(timezone.utc))
     if (args.seconds is not None and args.seconds < 1) or args.segment_seconds < 1 or args.min_free_gib < 0:
         raise ValueError("时长须为正数，最低剩余空间须为非负数。")
+    stream_path = getpass("设备取流路径（以 / 开头，可带查询参数）：") if args.prompt_stream_path else None
     password = getpass("摄像机密码（仅本次连接使用）：")
     try:
-        config = CameraInput(address=args.address, port=args.port, channel=args.channel,
+        config = CameraInput(address=args.address, port=args.port, channel=args.channel, stream_path=stream_path,
                              username=args.username, password=password)
     except ValidationError:
-        raise ValueError("摄像机地址、端口、用户名或密码格式无效。") from None
+        raise ValueError("请核对摄像机地址、端口、通道或取流路径以及设备登录信息。") from None
     config.rtsp_url()
     return config
 
