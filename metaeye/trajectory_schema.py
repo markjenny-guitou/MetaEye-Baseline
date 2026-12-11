@@ -1,5 +1,7 @@
 """Portable trajectory index protocol shared by the local indexer and web importer."""
 
+from typing import Literal
+
 from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
 
@@ -39,6 +41,13 @@ class Track(BaseModel):
     image: str = Field(pattern=r"^tracks/[0-9]{1,6}\.jpg$")
     embedding: list[float] = Field(min_length=DIMENSIONS, max_length=DIMENSIONS)
     frame: FrameRef | None = None
+    sample_frames: list[FrameRef] | None = Field(default=None, min_length=1, max_length=3)
+
+
+class InferenceDevice(BaseModel):
+    backend: str = Field(min_length=1, max_length=64)
+    device: Literal["cpu", "gpu"]
+    device_name: str = Field(min_length=1, max_length=200)
 
 
 class Bundle(BaseModel):
@@ -51,13 +60,16 @@ class Bundle(BaseModel):
     start: AwareDatetime
     duration: float = Field(gt=0, le=86400)
     tracks: list[Track] = Field(max_length=MAX_TRACKS)
+    inference: InferenceDevice | None = None
     recording_id: str | None = Field(default=None, pattern=r"^([a-f0-9]{32}|[a-f0-9]{64})$")
 
     @model_validator(mode="after")
     def check_version(self):
         if self.version == 1:
-            if self.recording_id is not None or any(track.frame is not None for track in self.tracks):
+            if self.recording_id is not None or any(track.frame is not None or track.sample_frames for track in self.tracks):
                 raise ValueError("A version 1 index cannot declare original-frame references.")
         elif any(track.frame is None or track.snapshot is None for track in self.tracks):
             raise ValueError("Every version 2 track requires its representative frame and offset.")
+        elif any(track.sample_frames and track.sample_frames[0] != track.frame for track in self.tracks):
+            raise ValueError("The first sample frame must match the representative frame.")
         return self

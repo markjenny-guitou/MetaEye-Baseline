@@ -3,6 +3,8 @@
 from datetime import datetime, timezone
 import json
 from threading import BoundedSemaphore
+from pathlib import Path
+from typing import Literal
 from tempfile import TemporaryDirectory
 import uuid
 
@@ -12,6 +14,9 @@ from pydantic import AwareDatetime, BaseModel, Field
 
 
 from metaeye.trajectory_schema import MODALITIES, FrameRef
+from .model_registry import artifact_paths
+from .reid_preferences import read_preference
+from .reid_runtime import artifact_hashes
 from .trajectory_store import trajectory_db, import_index, jpeg, list_gallery, snapshot_time, utc
 
 
@@ -66,34 +71,48 @@ def build_route(candidates, links):
     return list(reversed(route))
 
 
-def create_router(workspace, available_models, encode):
+def create_router(workspace, available_models, encode=None, *, encode_with_info=None):
     router = APIRouter(prefix="/api/trajectory")
 
     def db():
         return trajectory_db(workspace())
 
     def options():
-        for entry in available_models():
-            if entry["ready"] and entry.get("backend") == "onnx":
-                metadata = json.loads((entry["run_path"] / "inference.json").read_text(encoding="utf-8"))
-                yield entry, metadata
+        return [entry for entry in available_models()
+                if entry.get("trajectory_ready", entry.get("ready") and entry.get("backend") == "onnx")]
 
     def model_for(model_id):
-        for entry, metadata in options():
+        for entry in options():
             if entry["id"] == model_id:
-                return entry, metadata
+                return entry
         raise HTTPException(404, "该轨迹检索模型尚未接入。")
+
+    def export_files(entry):
+        onnx, _, manifest = artifact_paths(entry)
+        if onnx and onnx.is_file() and manifest.is_file():
+            return {"inference.onnx": onnx, "inference.json": manifest}
+        return {}
 
     @router.get("/setup")
     def setup():
         with db() as connection:
+            connection.execute("BEGIN")
             cameras = [dict(row) for row in connection.execute("SELECT * FROM cameras ORDER BY id")]
             links = [dict(row) for row in connection.execute("SELECT * FROM links ORDER BY source,target")]
             bundles = [dict(row) for row in connection.execute("SELECT * FROM bundles ORDER BY start DESC")]
+            versions = {item["id"]: [] for item in bundles}
+            for row in connection.execute("SELECT id,model,backend,device,device_name,feature_source FROM bundle_versions"):
+                versions[row["id"]].append(dict(row))
+            for bundle in bundles:
+                bundle["versions"] = versions[bundle["id"]]
             plan = bool(connection.execute("SELECT 1 FROM plan WHERE id=1").fetchone())
-        return {"cameras": cameras, "links": links, "bundles": bundles, "plan": plan,
-                "models": [{"id": entry["id"], "name": entry["name"], "stage": entry["stage"],
-                            "sha256": metadata["model_sha256"]} for entry, metadata in options()]}
+        choices = []
+        for entry in options():
+            hashes = artifact_hashes(entry)
+            downloads = list(export_files(entry))
+            choices.append({"id": entry["id"], "name": entry["name"], "stage": entry["stage"],
+                            "sha256": next(iter(hashes), None), "artifact_hashes": hashes, "downloads": downloads})
+        return {"cameras": cameras, "links": links, "bundles": bundles, "plan": plan, "models": choices}
 
     @router.get("/capture-status")
     def capture_status():
@@ -120,8 +139,11 @@ def create_router(workspace, available_models, encode):
     def download_model(model_id: str, filename: str):
         if filename not in {"inference.json", "inference.onnx"}:
             raise HTTPException(404)
-        entry, _ = model_for(model_id)
-        return FileResponse(entry["run_path"] / filename, filename=filename, media_type="application/octet-stream")
+        entry = model_for(model_id)
+        path = export_files(entry).get(filename)
+        if path is None:
+            raise HTTPException(404, "该模型未提供此导出文件。")
+        return FileResponse(path, filename=filename, media_type="application/octet-stream")
 
     @router.post("/plan", status_code=204)
     def upload_plan(file: UploadFile = File(...)):
@@ -165,7 +187,7 @@ def create_router(workspace, available_models, encode):
 
     @router.post("/bundles", status_code=201)
     def import_bundle(file: UploadFile = File(...)):
-        hashes = {metadata["model_sha256"] for _, metadata in options()}
+        hashes = {sha for entry in options() for sha in artifact_hashes(entry)}
         return import_index(workspace(), file.file, hashes)
 
     @router.get("/tracks/{track_id}/image")
@@ -221,39 +243,51 @@ def create_router(workspace, available_models, encode):
     @router.post("/search")
     def search(model: str = Form(...), start: AwareDatetime = Form(...), end: AwareDatetime = Form(...),
                modality: str = Form(...), threshold: float = Form(0.55, ge=0, le=1),
-               scope: str = Form("cross"), file: UploadFile = File(...)):
+               scope: str = Form("cross"), file: UploadFile = File(...),
+               device: Literal["auto", "cpu", "gpu"] | None = Form(None)):
         import numpy as np
 
         if not start < end or modality not in MODALITIES or scope not in {"cross", "all"}:
             raise HTTPException(422, "请核对时间范围、查询图模态和搜索范围。")
-        entry, metadata = model_for(model)
+        entry = model_for(model)
         raw = file.file.read(8 * 1024 * 1024 + 1)
         if len(raw) > 8 * 1024 * 1024:
             raise HTTPException(413, "查询图最大为 8 MB。")
         image = jpeg(raw, 20_000_000, (864, 864))
         start_utc, end_utc = utc(start), utc(end)
+        preference = device or read_preference(workspace())
+        with TemporaryDirectory(dir=workspace()) as directory:
+            query = Path(directory) / "query.jpg"
+            query.write_bytes(image)
+            if encode_with_info is not None:
+                vector, runtime = encode_with_info(entry, query, preference)
+                sha = runtime["model_sha256"]
+            else:
+                # The original two-argument callback always encoded the ONNX export.
+                if preference != "auto":
+                    raise HTTPException(409, "此自定义编码器未声明设备选择能力。")
+                manifest = export_files(entry).get("inference.json")
+                sha = json.loads(manifest.read_text(encoding="utf-8")).get("model_sha256") if manifest else None
+                if not sha or sha not in artifact_hashes(entry):
+                    raise HTTPException(409, "自定义编码器的 ONNX 导出未通过版本校验。")
+                vector = encode(entry, query)
+                runtime = None
+        matches = []
+        count = 0
         with db() as connection:
-            bundles = [dict(row) for row in connection.execute("""SELECT b.camera,b.start,b.end,b.tracks
-                FROM bundles b JOIN cameras c ON c.id=b.camera WHERE b.model=? AND b.start<? AND b.end>?
-                AND (?='all' OR c.modality!=?) ORDER BY b.start""",
-                (metadata["model_sha256"], end_utc, start_utc, scope, modality))]
+            connection.execute("BEGIN")
+            bundles = [dict(row) for row in connection.execute("""SELECT b.camera,b.start,b.end,b.tracks,b.feature_source
+                FROM bundle_versions b JOIN cameras c ON c.id=b.camera WHERE b.model=? AND b.start<? AND b.end>?
+                AND (?='all' OR c.modality!=?) ORDER BY b.start""", (sha, end_utc, start_utc, scope, modality))]
             links = [dict(row) for row in connection.execute("SELECT * FROM links")]
             cameras = [dict(row) for row in connection.execute("SELECT id,name FROM cameras WHERE ?='all' OR modality!=?",
                                                                (scope, modality))]
-        matches = []
-        count = 0
-        if bundles:
-            with TemporaryDirectory(dir=workspace()) as directory:
-                from pathlib import Path
-                query = Path(directory) / "query.jpg"
-                query.write_bytes(image)
-                vector = encode(entry, query)
-            with db() as connection:
+            if bundles:
                 rows = connection.execute("""SELECT t.id,t.camera,t.start,t.end,t.offset,t.embedding,
                     c.name,c.modality,b.source_name,b.start AS recording_start,f.ref AS local_frame
-                    FROM tracks t JOIN cameras c ON c.id=t.camera LEFT JOIN local_frames f ON f.track=t.id
-                    JOIN bundles b ON b.id=t.bundle WHERE b.model=? AND t.start<? AND t.end>=?
-                    AND (?='all' OR c.modality!=?)""", (metadata["model_sha256"], end_utc, start_utc, scope, modality))
+                    FROM track_versions t JOIN cameras c ON c.id=t.camera LEFT JOIN local_frames f ON f.track=t.id
+                    JOIN bundles b ON b.id=t.bundle WHERE t.model=? AND t.start<? AND t.end>=?
+                    AND (?='all' OR c.modality!=?)""", (sha, end_utc, start_utc, scope, modality))
                 for row in rows:
                     count += 1
                     similarity = float(vector @ np.frombuffer(row["embedding"], dtype="<f4"))
@@ -269,7 +303,7 @@ def create_router(workspace, available_models, encode):
         matches.sort(key=lambda item: (-item["score"], item["start"], item["id"]))
         result = {"id": uuid.uuid4().hex, "created_at": utc(datetime.now(timezone.utc)),
                   "start": start_utc, "end": end_utc, "modality": modality, "threshold": threshold, "scope": scope,
-                  "model": model, "model_name": entry["name"], "model_sha256": metadata["model_sha256"],
+                  "model": model, "model_name": entry["name"], "model_sha256": sha, "runtime": runtime,
                   "coverage": bundles, "cameras": cameras, "searched": count, "matched": len(matches),
                   "candidates": matches[:100], "reviews": {}}
         result["route"] = build_route(result["candidates"], links)

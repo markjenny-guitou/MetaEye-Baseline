@@ -33,11 +33,14 @@
 
 | 模型 | 默认目录 | 当前用途 |
 |---|---|---|
-| ADCA + TransReID | `runs/regdb_trial1_seed1` | 正式训练模型，存在权重与图库特征时可用 |
-| RAHSM | `runs/rahsm_regdb_trial1_seed1` | 复现模型，存在权重与图库特征时可用 |
+| ADCA + TransReID | `runs/regdb_trial1_seed1` | 正式训练模型，可读取可信检查点 |
+| RAHSM | `runs/rahsm_regdb_trial1_seed1` | 复现模型，可读取可信检查点 |
 | ADCA + TransReID 流程验证 | `runs/regdb_pipeline_check` | 已有两轮短程流程验证权重，仅用于功能联通检查 |
+| 轨迹流程验证 | `runs/trajectory_encoder` | CPU 量化导出和配套 PyTorch 检查点共用模型登记 |
 
-每个接入目录需要 `checkpoint_last.pt` 和由对应权重导出的 `gallery_features.pt`。新导出文件必须通过模型 SHA-256 对齐；旧版特征至少需要声明相同权重路径。公开样例固定使用 RegDB 第 1 组测试划分；当前服务拒绝其他 trial，避免图库与模型划分混用。双模型对照要求两套特征对应相同图库和顺序；第二个模型不存在时禁用其选项，不生成预设排序。
+普通检索和轨迹回溯都可选择人物比对设备。自动模式优先尝试兼容的 GPU；手动选择可锁定 CPU 或 GPU。页面会展示实际加载的后端与设备。设置为工作区默认后，新启动的采集建库进程也采用这项偏好。具体安装文件、命令和版本补算见[摄像头图库操作与开发导航](../docs/摄像头图库.md)。
+
+在真实 RegDB 第 1 组测试图库检索时，预计算文件 `gallery_features.pt` 需与所用检查点的 SHA-256 相符。缺失特征或只有旧路径记录时，可从图库图片按当前模型重新提取。双模型对照要求两套特征对应相同图库和顺序。
 
 如需使用其他输出目录，将 `models.local.json.example` 复制为 `models.local.json` 后调整目录；所有模型目录必须位于项目的 `runs/` 内。权重只从本机可信训练目录读取，网页不提供上传或执行任意权重文件的入口。更改配置后刷新网页，更新模型权重后重新检索即可载入新版本。
 

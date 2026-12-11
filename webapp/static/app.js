@@ -64,6 +64,7 @@ function route() {
     else element.removeAttribute('aria-current');
   });
   if (page !== 'devices') stopCamera();
+  if (page === 'search' && state.status) window.MetaEyeDevice.show('search');
   if (page === 'gallery') loadGallery();
   if (page === 'records') loadRecords();
   if (page === 'diagnostics') loadDiagnostics();
@@ -109,6 +110,7 @@ async function loadStatus() {
   if (ready.some((item) => item.id === params.get('compare'))) $('compare-model').value = params.get('compare');
   $('connection-status').textContent = state.status.mode === 'public' ? '云端演示已连接' : '本地服务已连接';
   $('connection-error').hidden = true;
+  if (!$('page-search').hidden) window.MetaEyeDevice.show('search');
   modelNotice();
   updateContext();
   saveFilters();
@@ -184,7 +186,7 @@ function busy(value) {
   state.busy = value;
   $('run-search').setAttribute('aria-busy', String(value));
   $('run-search').querySelector('span').textContent = value ? '模型推理中…' : '开始检索';
-  ['query-modality', 'search-model', 'compare-model', 'search-gallery', 'upload-query', 'choose-sample'].forEach((id) => { $(id).disabled = value; });
+  ['query-modality', 'search-model', 'search-device', 'compare-model', 'search-gallery', 'upload-query', 'choose-sample'].forEach((id) => { $(id).disabled = value; });
   modelNotice();
 }
 
@@ -196,8 +198,10 @@ async function runSearch() {
   $('results-area').innerHTML = '<div class="empty result-empty"><svg class="large-icon" aria-hidden="true"><use href="#i-search"/></svg><h3>正在计算候选排序</h3><p>首次查询需要加载模型与图库特征。<br>本地图库首次使用时还需计算对应特征，请稍候。</p></div>';
   const modelIds = [$('search-model').value];
   if ($('compare-model').value) modelIds.push($('compare-model').value);
+  const request = {query_id: state.query.id, model_ids: modelIds, gallery: $('search-gallery').value, top_k: 5};
   try {
-    const record = await api('/api/search', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({query_id: state.query.id, model_ids: modelIds, gallery: $('search-gallery').value, top_k: 5})});
+    request.device = await window.MetaEyeDevice.requestDevice('search', modelIds[0]);
+    const record = await api('/api/search', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(request)});
     renderResults(record);
     toast('检索完成，任务已保存到本机。');
   } catch (error) {
@@ -207,10 +211,19 @@ async function runSearch() {
   } finally { busy(false); }
 }
 
+function searchDeviceLabel(output) {
+  if (!output.runtime) return output.device || '';
+  const label = window.MetaEyeDevice.format(output.runtime);
+  if (!output.feature_usage) return label;
+  const {inference, cache, precomputed} = output.feature_usage;
+  return (inference ? '特征推理 ' + label + ' · 新提取 ' + inference + ' 张' : '编码器已就绪 ' + label)
+    + ' · 复用 ' + (cache + precomputed) + ' 张特征 · CPU 排序';
+}
+
 function renderResults(record) {
   state.record = record;
   $('result-subtitle').textContent = `任务 ${record.id} / ${formatTime(record.created_at)} / 真实模型结果`;
-  $('results-area').innerHTML = record.outputs.map((output, index) => `<div class="model-line"><h3>${esc(output.model_name)} <span class="tag ${output.stage.includes('流程') ? 'warn' : 'cool'}">${esc(output.stage)}</span></h3><small>Top-${output.results.length} / ${output.gallery_size.toLocaleString()} 张</small></div><div class="candidate-grid">${output.results.map((item) => `<button class="candidate ${record.review.image_id === item.id ? 'confirmed' : ''}" data-output="${index}" data-id="${esc(item.id)}" aria-label="查看第 ${item.rank} 名候选，相似度 ${item.score.toFixed(4)}"><div class="candidate-image"><img src="${item.url}" alt="第 ${item.rank} 名候选行人" loading="lazy"><span class="candidate-rank num">${String(item.rank).padStart(2, '0')}</span></div><span class="candidate-score">相似度 <b class="num">${item.score.toFixed(4)}</b></span><span class="candidate-name">${esc(item.label)}</span><span class="candidate-hint">${record.review.image_id === item.id ? '已人工标记' : '查看与复核'}</span></button>`).join('')}</div><div class="timing-line"><span>特征提取 <b class="num">${output.timing.feature_ms.toFixed(0)} ms</b></span><span>排序 <b class="num">${output.timing.ranking_ms.toFixed(1)} ms</b></span><span>总耗时 <b class="num">${(output.timing.total_ms / 1000).toFixed(2)} s</b></span><span>包含本次模型加载及图库准备</span></div>`).join('');
+  $('results-area').innerHTML = record.outputs.map((output, index) => `<div class="model-line"><h3>${esc(output.model_name)} <span class="tag ${output.stage.includes('流程') ? 'warn' : 'cool'}">${esc(output.stage)}</span></h3><small>Top-${output.results.length} / ${output.gallery_size.toLocaleString()} 张</small></div><div class="candidate-grid">${output.results.map((item) => `<button class="candidate ${record.review.image_id === item.id ? 'confirmed' : ''}" data-output="${index}" data-id="${esc(item.id)}" aria-label="查看第 ${item.rank} 名候选，相似度 ${item.score.toFixed(4)}"><div class="candidate-image"><img src="${item.url}" alt="第 ${item.rank} 名候选行人" loading="lazy"><span class="candidate-rank num">${String(item.rank).padStart(2, '0')}</span></div><span class="candidate-score">相似度 <b class="num">${item.score.toFixed(4)}</b></span><span class="candidate-name">${esc(item.label)}</span><span class="candidate-hint">${record.review.image_id === item.id ? '已人工标记' : '查看与复核'}</span></button>`).join('')}</div><div class="timing-line"><span>特征提取 <b class="num">${output.timing.feature_ms.toFixed(0)} ms</b></span><span>排序 <b class="num">${output.timing.ranking_ms.toFixed(1)} ms</b></span><span>总耗时 <b class="num">${(output.timing.total_ms / 1000).toFixed(2)} s</b></span><span>${esc(searchDeviceLabel(output))}</span></div>`).join('');
   $('results-area').querySelectorAll('.candidate').forEach((button) => button.addEventListener('click', () => {
     const output = record.outputs[Number(button.dataset.output)];
     showImage(output.results.find((item) => item.id === button.dataset.id), {review: true, output});
@@ -670,7 +683,8 @@ window.addEventListener('resize', () => {
 });
 $('run-search').addEventListener('click', guarded(runSearch));
 $('empty-run').addEventListener('click', guarded(runSearch));
-$('search-model').addEventListener('change', () => { modelNotice(); clearResults(); saveFilters(); });
+$('search-model').addEventListener('change', () => { modelNotice(); clearResults(); saveFilters(); window.MetaEyeDevice.show('search'); });
+$('search-device').addEventListener('change', clearResults);
 $('search-gallery').addEventListener('change', () => { updateContext(); clearResults(); saveFilters(); });
 $('compare-model').addEventListener('change', () => { clearResults(); saveFilters(); });
 $('query-modality').addEventListener('change', guarded(async () => { state.query = null; $('query-image').hidden = true; $('query-empty').hidden = false; $('query-source').hidden = true; $('query-label').textContent = '尚未选择查询图'; $('query-detail').disabled = true; clearResults(); await loadSamples(true); updateContext(); modelNotice(); }));

@@ -11,9 +11,10 @@
   <link rel="stylesheet" href="/static/team.css?v=0.4.1">
   <link rel="stylesheet" href="/static/trajectory.css?v=0.5.0">
   <script src="/static/team.js?v=0.4.1" defer></script>
-  <script src="/static/trajectory.js?v=0.5.0" defer></script>
+  <script src="/static/trajectory.js?v=0.7.0" defer></script>
   <script src="/static/camera-gallery.js?v=0.6.0" defer></script>
-  <script src="/static/app.js?v=0.6.0" defer></script>
+  <script src="/static/reid-device.js?v=0.7.0" defer></script>
+  <script src="/static/app.js?v=0.7.0" defer></script>
 </head>
 <body>
   <a class="skip" href="#workspace">跳到工作区</a>
@@ -60,6 +61,9 @@
             <div class="gallery-links"><a class="text-button" data-browse="local" href="?gsource=local&amp;gmod=visible#gallery">浏览手动图库</a><a class="text-button" data-browse="camera" href="?gsource=camera#gallery">查看摄像头最新入库</a></div>
           </div>
           <label for="search-model">检索模型</label><select id="search-model"><option>读取模型配置…</option></select>
+          <label for="search-device">人物比对推理设备</label><select id="search-device"><option value="auto">自动（兼容时优先 GPU）</option><option value="cpu">CPU</option><option value="gpu">GPU</option></select>
+          <p class="help" id="search-device-info" role="status">等待模型就绪…</p>
+          <button class="text-button" id="search-device-save" type="button" disabled title="下次启动本工作区的建库任务会采用此偏好，命令行可单独指定">设为工作区默认</button>
           <details class="compare-control"><summary>同图同库模型对照</summary><label for="compare-model">第二个模型</label><select id="compare-model"><option value="">不启用对照</option></select><p class="help">两个模型分别提取特征，使用相同查询与图库。</p></details>
           <button id="run-search" class="button primary wide" disabled><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span>开始检索</span></button>
           <p class="help">相似度用于候选排序，最终结果由人工复核。</p>
@@ -147,6 +151,9 @@
           <label for="tr-start">开始时间</label><input id="tr-start" type="datetime-local" step="1" required>
           <label for="tr-end">结束时间</label><input id="tr-end" type="datetime-local" step="1" required>
           <label for="tr-model">检索模型</label><select id="tr-model" name="model" required></select>
+          <label for="tr-device">人物比对推理设备</label><select id="tr-device" name="device"><option value="auto">自动（兼容时优先 GPU）</option><option value="cpu">CPU</option><option value="gpu">GPU</option></select>
+          <p class="help" id="tr-device-info" role="status">等待模型就绪…</p>
+          <button class="text-button" id="tr-device-save" type="button" disabled title="下次启动本工作区的建库任务会采用此偏好，命令行可单独指定">设为工作区默认</button>
           <details><summary>搜索范围与阈值</summary>
             <label for="tr-scope">搜索范围</label><select id="tr-scope" name="scope"><option value="all">两种模态</option><option value="cross">仅另一种模态</option></select>
             <label for="tr-threshold">最低相似度</label><input id="tr-threshold" name="threshold" type="number" value="0.55" min="0" max="1" step="0.01" required>

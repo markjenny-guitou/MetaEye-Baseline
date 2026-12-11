@@ -7,6 +7,16 @@ from itertools import chain
 from PIL import ImageDraw
 
 
+def check_frame(frame, reference):
+    if frame.width == reference.width and frame.height == reference.height:
+        if reference.pts is None:
+            return
+        source_time = reference.pts * Fraction(reference.time_base_num, reference.time_base_den)
+        if frame.pts is not None and frame.time_base is not None and frame.pts * frame.time_base == source_time:
+            return
+    raise ValueError("原录像与入库时的帧位置或画面尺寸不一致。")
+
+
 def render_frame(path, reference):
     import av
 
@@ -14,12 +24,7 @@ def render_frame(path, reference):
         for index, frame in enumerate(container.decode(video=0)):
             if index != reference.index:
                 continue
-            if frame.width != reference.width or frame.height != reference.height:
-                break
-            if reference.pts is not None:
-                source_time = reference.pts * Fraction(reference.time_base_num, reference.time_base_den)
-                if frame.pts is None or frame.time_base is None or frame.pts * frame.time_base != source_time:
-                    break
+            check_frame(frame, reference)
             image = frame.to_image().convert("RGB")
             x1, y1, x2, y2 = reference.bbox
             ImageDraw.Draw(image).rectangle((x1, y1, x2 - 1, y2 - 1), outline="#ffbf47",

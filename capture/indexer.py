@@ -3,21 +3,19 @@
 from dataclasses import dataclass, field
 from datetime import datetime
 import hashlib
-from io import BytesIO
 import json
-import math
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZIP_DEFLATED, ZipFile
 
 import av
-import numpy as np
 import torch
 from torchvision.models.detection import SSDLite320_MobileNet_V3_Large_Weights, ssdlite320_mobilenet_v3_large
 
 from metaeye.trajectory_schema import Bundle, FrameRef, MAX_ARCHIVE, MAX_EXPANDED_ARCHIVE, MAX_TRACKS
-from webapp.cpu_encoder import CpuEncoder
+from webapp.reid_runtime import load_reid
+from .track_features import crop_jpeg, track_feature
 
 
 def file_digest(path):
@@ -56,16 +54,13 @@ class Tracklet:
         quality = confidence * (box[3] - box[1])
         if len(self.samples) >= 3 and quality <= self.samples[-1].quality:
             return
-        crop = image.crop(box)
-        crop.thumbnail((432, 768))
-        content = BytesIO()
-        crop.save(content, "JPEG", quality=92)
+        content = crop_jpeg(image, box)
         frame = FrameRef(
             index=index, bbox=box, width=image.width, height=image.height, pts=pts,
             time_base_num=time_base.numerator if time_base is not None else None,
             time_base_den=time_base.denominator if time_base is not None else None,
         )
-        self.samples.append(Sample(quality, moment, content.getvalue(), frame))
+        self.samples.append(Sample(quality, moment, content, frame))
         self.samples.sort(key=lambda sample: sample.quality, reverse=True)
         del self.samples[3:]
 
@@ -158,30 +153,26 @@ def extract(video, detector, fps, finish):
 class VideoIndexer:
     """Reuse one verified encoder and one detector for multiple completed segments."""
 
-    def __init__(self, encoder_path: Path, *, device="cpu", fps=5, confidence=0.50):
+    def __init__(self, encoder_path: Path | None = None, *, encoder=None, reid_device="auto",
+                 device="cpu", fps=5, confidence=0.50):
         if not 0.25 <= fps <= 20 or not 0 < confidence <= 1:
             raise ValueError("FPS must be 0.25–20 and confidence must be in (0,1].")
-        encoder_path = Path(encoder_path)
-        self.encoder = CpuEncoder(encoder_path, encoder_path.parent)
+        if encoder is None:
+            if encoder_path is None:
+                raise ValueError("请选择已登记的 ReID 模型或提供本地模型文件。")
+            path = Path(encoder_path)
+            if path.suffix.lower() == ".pt":
+                entry = {"run_path": path.parent, "checkpoint_filename": path.name, "onnx_filename": None}
+            elif path.suffix.lower() == ".onnx":
+                entry = {"run_path": path.parent, "onnx_filename": path.name}
+            else:
+                raise ValueError("模型文件应为 ONNX 导出或可信的 PyTorch checkpoint。")
+            encoder = load_reid(entry, reid_device, path.parent)
+        self.encoder = encoder
         self.model_sha = self.encoder.metadata["model_sha256"]
         self.detector = PedestrianDetector(device, confidence)
         self.fps = fps
         self.confidence = confidence
-
-    def _trajectory_feature(self, samples, directory):
-        # CpuEncoder caches by content. Scope that cache to this track, including retries.
-        with TemporaryDirectory(dir=directory) as name:
-            cache = Path(name)
-            crop = cache / "crop.jpg"
-            features = []
-            for sample in samples:
-                crop.write_bytes(sample.crop)
-                features.append(self.encoder.feature({"path": crop, "source": "local"}, private_cache=cache))
-        average = np.mean(features, axis=0)
-        norm = np.linalg.norm(average)
-        if not math.isfinite(norm) or norm <= 0:
-            raise ValueError("Invalid track embedding.")
-        return (average / norm).tolist()
 
     def build(self, video: Path, output: Path, *, camera: str, modality: str, start: datetime,
               recording_id: str | None = None) -> str:
@@ -200,7 +191,8 @@ class VideoIndexer:
         bundle_id = hashlib.sha256(json.dumps(key).encode()).hexdigest()
         manifest = {"version": version, "id": bundle_id, "source_name": video.name,
                     "camera": camera, "modality": modality, "model_sha256": self.model_sha,
-                    "start": start.isoformat(), "tracks": []}
+                    "start": start.isoformat(), "tracks": [],
+                    "inference": {key: self.encoder.info[key] for key in ("backend", "device", "device_name")}}
         if recording_id is not None:
             manifest["recording_id"] = recording_id
 
@@ -221,9 +213,10 @@ class VideoIndexer:
                     image_path = temporary / f"{len(ready)}.jpg"
                     image_path.write_bytes(representative.crop)
                     row = {"start": track.start, "end": track.end, "snapshot": representative.moment,
-                           "embedding": self._trajectory_feature(track.samples, temporary)}
+                           "embedding": track_feature(self.encoder, (s.crop for s in track.samples), temporary).tolist()}
                     if version == 2:
                         row["frame"] = representative.frame.model_dump()
+                        row["sample_frames"] = [s.frame.model_dump() for s in track.samples]
                     ready.append((row, image_path))
 
             manifest["duration"] = extract(video, self.detector, self.fps, finish)

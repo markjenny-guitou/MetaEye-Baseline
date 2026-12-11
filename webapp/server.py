@@ -19,6 +19,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from typing import Literal
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
@@ -29,6 +30,8 @@ from pydantic import AwareDatetime, BaseModel, Field
 from .network_camera import router as network_camera_router
 from .paths import ROOT, STATE
 from .model_registry import models
+from .reid_runtime import load_reid
+from .reid_preferences import create_router as preference_router, read_preference
 from .sqlite_backup import backup_before_migration
 from .team import COOKIE, Team
 from .trajectory import create_router as trajectory_router
@@ -114,7 +117,6 @@ class Catalog:
                             LEFT JOIN image_capture c ON c.image_id=i.id"""
     def __init__(self):
         self.regdb = {}
-        self.by_path = {}
         self.public_gallery = {"name": "RegDB 公开测试图库", "description": "RegDB 第 1 组测试划分"}
         demo_root = os.environ.get("METAEYE_DEMO_DIR")
         self.is_demo = bool(demo_root)
@@ -144,7 +146,6 @@ class Catalog:
                         "label": f"RegDB {modality} {index + 1:04d}",
                         "camera": "公开数据集", "created_at": None, "source": "regdb"}
                 self.regdb[image_id] = item
-                self.by_path[str(path).casefold()] = item
 
     def get(self, image_id):
         if image_id in self.regdb:
@@ -178,146 +179,90 @@ class RetrievalEngine:
     """One in-process model, serialized inference and versioned local features."""
     def __init__(self):
         self.lock = threading.Lock()
-        self.key = None
-        self.model = None
+        self.bundle_key = None
+        self.bundle = None
 
-    def load(self, entry):
+    @staticmethod
+    def encoder(entry, preference):
+        try:
+            return load_reid(entry, preference, STATE / "features")
+        except (ValueError, ImportError) as error:
+            raise HTTPException(409, f"{entry['name']}（{entry['id']}）：{error}") from error
+
+    def prepared_gallery(self, entry, encoder, target):
+        """Reuse a training export only when its checkpoint matches the executing artifact."""
+        import numpy as np
         import torch
-        from metaeye.model import ReIDEncoder
-        path = entry["run_path"] / "checkpoint_last.pt"
-        key = (str(path), path.stat().st_size, path.stat().st_mtime_ns)
-        if self.key == key:
-            return
-        self.key = None
-        self.model = None
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
-        state = torch.load(path, map_location="cpu", weights_only=False)
-        self.config = state["config"]
-        if self.config.get("trial") != 1:
-            raise HTTPException(409, "当前公开样例使用 RegDB 第 1 组测试划分，请接入匹配该划分的模型。")
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        torch.set_num_threads(4)
-        self.model = ReIDEncoder(self.config, pretrained=False).to(self.device)
-        self.model.load_state_dict(state["model"])
-        self.model.eval()
-        self.epoch = state["epoch"]
-        with path.open("rb") as handle:
-            self.sha = hashlib.file_digest(handle, "sha256").hexdigest()
-        self.bundle = torch.load(entry["run_path"] / "gallery_features.pt", map_location="cpu", weights_only=False)
-        if self.bundle.get("checkpoint_sha256") and self.bundle["checkpoint_sha256"] != self.sha:
-            raise HTTPException(409, "图库特征与模型权重校验值不匹配，请重新导出对应特征。")
-        # Old exports do not contain a hash: compare their declared model reference.
-        if not self.bundle.get("checkpoint_sha256"):
-            reference = Path(self.bundle.get("checkpoint", "")).resolve()
-            if reference != path:
-                raise HTTPException(409, "旧版图库特征指向不同权重，请重新导出带校验值的图库特征。")
-        self.key = key
 
-    def encode(self, items):
-        import torch
-        from torch.nn import functional as F
-        from metaeye.data import image_transform
-        transform = image_transform(self.config["height"], self.config["width"])
-        output = []
-        for start in range(0, len(items), 8):
-            images = []
-            for item in items[start:start + 8]:
-                with Image.open(item["path"]) as image:
-                    images.append(transform(image.convert("RGB")))
-            batch = torch.stack(images).to(self.device)
-            with torch.inference_mode(), torch.autocast(device_type=self.device.type, enabled=self.config["amp"] and self.device.type == "cuda"):
-                feature = F.normalize(self.model(batch) + self.model(batch.flip(-1)), dim=1)
-            output.append(feature.float().cpu())
-        return torch.cat(output)
+        path = entry["run_path"] / "gallery_features.pt"
+        stat = path.stat()
+        key = (path, stat.st_mtime_ns, stat.st_size)
+        if self.bundle_key != key:
+            self.bundle = torch.load(path, map_location="cpu", weights_only=True)
+            self.bundle_key = key
+        if self.bundle.get("checkpoint_sha256") != encoder.metadata["model_sha256"]:
+            # Older path-only manifests cannot prove the current checkpoint's identity.
+            return None
+        if self.bundle.get("trial", encoder.metadata["trial"]) != encoder.metadata["trial"]:
+            return None
+        items = catalog.list("regdb", target)
+        paths = self.bundle["paths"][target]
+        if not items or len(items) != len(paths):
+            return None
+        # Training exports may point at another machine or another split/order.
+        if any(Path(filename) != item["path"]
+               for item, filename in zip(items, paths)):
+            return None
+        features = self.bundle["features"][target].float().cpu().numpy()
+        if len(items) != len(features) or not np.isfinite(features).all():
+            raise HTTPException(409, "图库特征数量或数值异常，请重新导出。")
+        return items, features
 
-    def search(self, query, entry, gallery_source, top_k):
-        if entry.get("backend") == "onnx":
-            return self.search_cpu(query, entry, gallery_source, top_k)
-        import torch
-        started = time.perf_counter()
-        self.load(entry)
-        load_ms = (time.perf_counter() - started) * 1000
-        target = "thermal" if query["modality"] == "visible" else "visible"
-        prepare = time.perf_counter()
-        if gallery_source == "regdb":
-            features = self.bundle["features"][target].float().cpu()
-            paths = self.bundle["paths"][target]
-            items = []
-            for path in paths:
-                item = catalog.by_path.get(str(Path(path).resolve()).casefold())
-                if item is None or item["modality"] != target:
-                    raise HTTPException(409, "图库特征包含当前第 1 组测试图库之外的图片，请检查模型配置。")
-                items.append(item)
-            if len(items) != len(features) or not torch.isfinite(features).all():
-                raise HTTPException(409, "图库特征数量或数值异常，请重新导出。")
-        else:
-            items = catalog.list("local", target)
-            if not items:
-                raise HTTPException(409, f"本地图库中没有{MODALITIES[target]}图片，请先到设备页或图库页添加。")
-            parts = []
-            for item in items:
-                cache = workspace() / "features" / f"{self.sha}-{item['id']}.pt"
-                if cache.exists():
-                    feature = torch.load(cache, map_location="cpu", weights_only=True)
-                else:
-                    feature = self.encode([item])
-                    temporary = cache.with_suffix(".partial")
-                    torch.save(feature, temporary)
-                    temporary.replace(cache)
-                parts.append(feature)
-            features = torch.cat(parts)
-        prepare_ms = (time.perf_counter() - prepare) * 1000
-        extraction = time.perf_counter()
-        vector = self.encode([query])[0]
-        extraction_ms = (time.perf_counter() - extraction) * 1000
-        sorting = time.perf_counter()
-        scores = features @ vector
-        if not torch.isfinite(scores).all():
-            raise HTTPException(409, "模型产生了无效相似度，请检查权重。")
-        order = torch.argsort(scores, descending=True, stable=True)[:top_k].tolist()
-        return self.output(entry, items, scores, order, self.epoch, self.sha, str(self.device),
-                           load_ms, prepare_ms, extraction_ms, sorting, started)
-
-    def load_cpu(self, entry):
-        from .cpu_encoder import CpuEncoder
-
-        path = entry["run_path"] / "inference.onnx"
-        metadata = path.with_suffix(".json")
-        key = (str(path), path.stat().st_mtime_ns, metadata.stat().st_mtime_ns)
-        if self.key != key:
-            self.key = None
-            self.model = None
-            self.model = CpuEncoder(path, STATE / "features")
-            self.key = key
-        return self.model
-
-    def search_cpu(self, query, entry, gallery_source, top_k):
+    def search(self, query, entry, gallery_source, top_k, device=None):
         import numpy as np
 
         started = time.perf_counter()
-        encoder = self.load_cpu(entry)
+        encoder = self.encoder(entry, device or read_preference(workspace()))
         load_ms = (time.perf_counter() - started) * 1000
         target = "thermal" if query["modality"] == "visible" else "visible"
         prepare = time.perf_counter()
-        items = catalog.list(gallery_source, target)
-        if not items:
-            raise HTTPException(409, f"图库中没有{MODALITIES[target]}图片，请先添加目标模态的图片。")
         private_cache = workspace() / "features"
-        features = np.stack([encoder.feature(item, private_cache) for item in items])
+        prepared = None
+        usage = {"inference": 0, "cache": 0, "precomputed": 0}
+        if not catalog.is_demo and (gallery_source == "regdb" or query["source"] == "regdb"):
+            if encoder.metadata.get("trial") != 1:
+                raise HTTPException(409, "当前公开图库使用 RegDB 第 1 组测试划分，请选择对应模型。")
+        if gallery_source == "regdb" and not catalog.is_demo:
+            if encoder.info["backend"] == "pytorch" and (entry["run_path"] / "gallery_features.pt").is_file():
+                prepared = self.prepared_gallery(entry, encoder, target)
+        if prepared is None:
+            items = catalog.list(gallery_source, target)
+            if not items:
+                raise HTTPException(409, f"图库中没有{MODALITIES[target]}图片，请先添加目标模态的图片。")
+            parts = []
+            for item in items:
+                feature, source = encoder.feature_with_source(item, private_cache)
+                parts.append(feature)
+                usage[source] += 1
+            features = np.stack(parts)
+        else:
+            items, features = prepared
+            usage["precomputed"] = len(items)
         prepare_ms = (time.perf_counter() - prepare) * 1000
         extraction = time.perf_counter()
-        vector = encoder.feature(query, private_cache)
+        vector, query_source = encoder.feature_with_source(query, private_cache)
+        usage[query_source] += 1
         extraction_ms = (time.perf_counter() - extraction) * 1000
         sorting = time.perf_counter()
         scores = features @ vector
         if not np.isfinite(scores).all():
             raise HTTPException(409, "模型产生了无效相似度，请检查权重。")
         order = np.argsort(-scores, kind="stable")[:top_k].tolist()
-        return self.output(entry, items, scores, order, encoder.metadata["epoch"],
-                           encoder.metadata["checkpoint_sha256"], "cpu",
+        return self.output(entry, items, scores, order, encoder.metadata.get("epoch"),
+                           encoder.metadata.get("checkpoint_sha256"), encoder.info["device"],
                            load_ms, prepare_ms, extraction_ms, sorting, started) | {
-                               "inference_sha256": encoder.metadata["model_sha256"]
+                               "inference_sha256": encoder.metadata["model_sha256"], "runtime": encoder.info,
+                               "feature_usage": usage
                            }
 
     @staticmethod
@@ -337,18 +282,27 @@ class RetrievalEngine:
 engine = RetrievalEngine()
 
 
-def encode_trajectory_query(entry, path):
+@contextmanager
+def inference_slot():
     if not engine.lock.acquire(blocking=False):
-        raise HTTPException(429, "模型正在处理另一项查询，请稍后重试。")
+        raise HTTPException(429, "模型正在处理另一项请求，请稍后重试。")
     try:
-        return engine.load_cpu(entry).feature({"source": "local", "path": path}, path.parent)
+        yield
     finally:
         engine.lock.release()
 
 
+def encode_trajectory_query(entry, path, preference):
+    with inference_slot():
+        encoder = engine.encoder(entry, preference)
+        vector = encoder.feature({"source": "local", "path": path}, path.parent)
+        return vector, encoder.info
+
+
 app = FastAPI(title="玄瞳 MetaEye 行人检索工作台", docs_url="/api/docs", redoc_url=None)
 app.include_router(network_camera_router)
-app.include_router(trajectory_router(workspace, models, encode_trajectory_query))
+app.include_router(preference_router(workspace))
+app.include_router(trajectory_router(workspace, models, encode_with_info=encode_trajectory_query))
 if TEAM:
     app.include_router(TEAM.router)
 
@@ -486,8 +440,24 @@ def add_to_gallery(image_id: str):
     return {"ok": True, "image": public_image(catalog.get(image_id))}
 
 
+class ResolveDevice(BaseModel):
+    model: str
+    device: Literal["auto", "cpu", "gpu"] = "auto"
+
+
+@app.post("/api/reid/resolve")
+def resolve_device(body: ResolveDevice):
+    entry = next((item for item in models() if item["id"] == body.model
+                  and (item["ready"] or item.get("trajectory_ready"))), None)
+    if entry is None:
+        raise HTTPException(409, "所选模型尚未就绪。")
+    with inference_slot():
+        return engine.encoder(entry, body.device).info
+
+
 class SearchRequest(BaseModel):
     query_id: str
+    device: Literal["auto", "cpu", "gpu"] | None = None
     model_ids: list[str] = Field(min_length=1, max_length=2)
     gallery: str = Field(default="regdb", pattern="^(regdb|local)$")
     top_k: int = Field(default=5, ge=1, le=20)
@@ -496,12 +466,14 @@ class SearchRequest(BaseModel):
 @app.post("/api/search")
 def search(body: SearchRequest):
     query = catalog.get(body.query_id)
+    preference = body.device or read_preference(workspace())
     record = {"id": uuid.uuid4().hex[:12], "created_at": now(), "query": public_image(query),
               "gallery": body.gallery, "target_modality": "thermal" if query["modality"] == "visible" else "visible",
-              "model_ids": body.model_ids, "review": {"decision": "pending"},
+              "model_ids": body.model_ids, "requested_device": preference,
+              "review": {"decision": "pending"},
               "type": "test" if query["source"] == "regdb" or len(body.model_ids) > 1 else "query"}
     try:
-        record["outputs"] = search_models(body, query)
+        record["outputs"] = search_models(body, query, preference)
     except HTTPException as error:
         if TEAM:
             save_record(record | {"status": "failed", "error": str(error.detail), "outputs": []})
@@ -511,17 +483,17 @@ def search(body: SearchRequest):
     return record
 
 
-def search_models(body, query):
+def search_models(body, query, preference):
     available = {entry["id"]: entry for entry in models()}
     if len(set(body.model_ids)) != len(body.model_ids):
         raise HTTPException(422, "对照需要选择两个不同的模型。")
     for model_id in body.model_ids:
         if model_id not in available or not available[model_id]["ready"]:
             raise HTTPException(409, "所选模型尚未就绪，请选择已接入的模型。")
-    if not engine.lock.acquire(blocking=False):
-        raise HTTPException(429, "模型正在处理另一项查询，请稍后重试。")
     try:
-        outputs = [engine.search(query, available[model_id], body.gallery, body.top_k) for model_id in body.model_ids]
+        with inference_slot():
+            outputs = [engine.search(query, available[model_id], body.gallery, body.top_k, device=preference)
+                       for model_id in body.model_ids]
         if len({output["gallery_signature"] for output in outputs}) != 1:
             raise HTTPException(409, "两个模型的图库图片或顺序不一致，请重新生成同图同库的特征。")
     except HTTPException:
@@ -530,8 +502,6 @@ def search_models(body, query):
         import logging
         logging.getLogger("metaeye.web").exception("Retrieval failed")
         raise HTTPException(500, "模型检索失败，请检查启动窗口的日志及模型、图库配置。") from error
-    finally:
-        engine.lock.release()
     return outputs
 
 

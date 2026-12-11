@@ -2,6 +2,7 @@
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 import io
+import json
 import re
 from pathlib import Path
 import sqlite3
@@ -31,6 +32,26 @@ start TEXT, end TEXT, offset REAL, image BLOB, embedding BLOB);
 CREATE INDEX IF NOT EXISTS tracks_window ON tracks(start,end);
 CREATE TABLE IF NOT EXISTS queries (id TEXT PRIMARY KEY, created_at TEXT, payload TEXT, image BLOB);
 CREATE TABLE IF NOT EXISTS local_frames (track TEXT PRIMARY KEY, recording TEXT NOT NULL, ref TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS managed_recordings (recording TEXT PRIMARY KEY, bundle TEXT NOT NULL UNIQUE);
+CREATE TABLE IF NOT EXISTS sample_frames (track TEXT PRIMARY KEY, refs TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS reid_bundles (bundle TEXT, model TEXT, feature_source TEXT NOT NULL,
+    PRIMARY KEY(bundle,model));
+CREATE TABLE IF NOT EXISTS reid_features (track TEXT, model TEXT, embedding BLOB NOT NULL,
+    PRIMARY KEY(track,model));
+CREATE INDEX IF NOT EXISTS reid_features_model ON reid_features(model,track);
+CREATE TABLE IF NOT EXISTS reid_runs (bundle TEXT, model TEXT, backend TEXT, device TEXT, device_name TEXT,
+    PRIMARY KEY(bundle,model));
+CREATE VIEW IF NOT EXISTS bundle_versions AS
+    SELECT variants.*,r.backend,r.device,r.device_name FROM (
+        SELECT id,camera,model,source_name,start,end,tracks,'original' AS feature_source FROM bundles
+        UNION ALL SELECT b.id,b.camera,v.model,b.source_name,b.start,b.end,b.tracks,v.feature_source
+                  FROM reid_bundles v JOIN bundles b ON b.id=v.bundle
+    ) variants LEFT JOIN reid_runs r ON r.bundle=variants.id AND r.model=variants.model;
+CREATE VIEW IF NOT EXISTS track_versions AS
+    SELECT t.id,t.bundle,t.camera,t.start,t.end,t.offset,b.model,t.embedding
+    FROM tracks t JOIN bundles b ON b.id=t.bundle
+    UNION ALL SELECT t.id,t.bundle,t.camera,t.start,t.end,t.offset,v.model,v.embedding
+              FROM reid_features v JOIN tracks t ON t.id=v.track;
 """
 
 
@@ -39,15 +60,17 @@ def _table(db, name):
 
 
 def _ensure_schema(db, path):
-    if _table(db, "local_frames"):
+    if _table(db, "reid_bundles"):
         return
     db.execute("BEGIN IMMEDIATE")
-    if not _table(db, "local_frames"):
+    if not _table(db, "reid_bundles"):
         if _table(db, "tracks"):
-            backup_before_migration(path, "frame-links")
+            backup_before_migration(path, "reid-versions")
         for statement in _SCHEMA.split(";"):
             if statement.strip():
                 db.execute(statement)
+        db.execute("""INSERT OR IGNORE INTO managed_recordings(recording,bundle)
+                      SELECT DISTINCT f.recording,t.bundle FROM local_frames f JOIN tracks t ON t.id=f.track""")
     db.commit()
 
 
@@ -166,6 +189,11 @@ def import_index(workspace_dir, source, model_hashes, *, recording_id=None):
                 raise HTTPException(409, "索引使用的模型与网站上的模型不同，请用当前模型重新建库。")
             with trajectory_db(workspace_dir) as connection:
                 connection.execute("BEGIN IMMEDIATE")
+                if recording_id is not None:
+                    published = connection.execute("""SELECT b.id,b.tracks FROM managed_recordings m
+                        JOIN bundles b ON b.id=m.bundle WHERE m.recording=?""", (recording_id,)).fetchone()
+                    if published:
+                        return {"id": published["id"], "tracks": published["tracks"], "duplicate": True}
                 source_key = (bundle.camera, bundle.model_sha256, bundle.source_name,
                               utc(bundle.start), utc(bundle.start + timedelta(seconds=bundle.duration)))
                 existing = connection.execute("""
@@ -180,6 +208,12 @@ def import_index(workspace_dir, source, model_hashes, *, recording_id=None):
                 camera = connection.execute("SELECT * FROM cameras WHERE id=?", (bundle.camera,)).fetchone()
                 if not camera or camera["modality"] != bundle.modality:
                     raise HTTPException(409, "请先在地图上登记该摄像头，并使编号与模态和索引包一致。")
+                if existing:
+                    # Refill/replace changes the observations underlying any previously derived features.
+                    connection.execute("DELETE FROM reid_features WHERE track IN (SELECT id FROM tracks WHERE bundle=?)",
+                                       (bundle.id,))
+                    connection.execute("DELETE FROM reid_bundles WHERE bundle=?", (bundle.id,))
+                    connection.execute("DELETE FROM reid_runs WHERE bundle=?", (bundle.id,))
                 if existing and recording_id is None:
                     # Fill a matching empty offline index in place. The inserts below validate every track.
                     connection.execute("UPDATE bundles SET tracks=? WHERE id=?", (len(bundle.tracks), bundle.id))
@@ -208,6 +242,15 @@ def import_index(workspace_dir, source, model_hashes, *, recording_id=None):
                     if recording_id is not None:
                         connection.execute("INSERT INTO local_frames(track,recording,ref) VALUES(?,?,?)",
                                            (f"{bundle.id}-{index}", recording_id, track.frame.model_dump_json()))
+                        if track.sample_frames:
+                            refs = json.dumps([frame.model_dump() for frame in track.sample_frames])
+                            connection.execute("INSERT INTO sample_frames VALUES(?,?)", (f"{bundle.id}-{index}", refs))
+                if recording_id is not None:
+                    connection.execute("INSERT INTO managed_recordings VALUES(?,?)", (recording_id, bundle.id))
+                if bundle.inference:
+                    connection.execute("INSERT INTO reid_runs VALUES(?,?,?,?,?)",
+                                       (bundle.id, bundle.model_sha256, bundle.inference.backend,
+                                        bundle.inference.device, bundle.inference.device_name))
     except (BadZipFile, KeyError, ValidationError, RuntimeError, NotImplementedError, OverflowError) as error:
         raise HTTPException(422, "索引包格式无效，请导入本地建库脚本生成的 ZIP。") from error
     return {"id": bundle.id, "tracks": len(bundle.tracks), "duplicate": bool(existing and recording_id is not None)}

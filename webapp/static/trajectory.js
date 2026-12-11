@@ -113,11 +113,11 @@ window.MetaEyeTrajectory = (() => {
   }
 
   function modelDownloads() {
-    const model = el('tr-model').value;
+    const model = setup.models.find(item => item.id === el('tr-model').value);
     for (const [id, file] of [['tr-download-model', 'inference.onnx'], ['tr-download-config', 'inference.json']]) {
       const anchor = el(id);
-      anchor.hidden = !model;
-      if (model) anchor.href = base + '/models/' + encodeURIComponent(model) + '/' + file;
+      anchor.hidden = !model?.downloads?.includes(file);
+      if (!anchor.hidden) anchor.href = base + '/models/' + encodeURIComponent(model.id) + '/' + file;
       else anchor.removeAttribute('href');
     }
   }
@@ -131,13 +131,20 @@ window.MetaEyeTrajectory = (() => {
     options('tr-model', setup.models.map((model) => [model.id, model.name + ' · ' + model.stage]), '选择检索模型');
     if (!el('tr-model').value && setup.models.length) el('tr-model').value = setup.models[0].id;
     modelDownloads();
+    if (!el('page-trajectory').hidden) window.MetaEyeDevice.show('tr');
     const cameras = setup.cameras.map((camera) => [camera.id, camera.name + ' · ' + camera.id]);
     options('tr-from', cameras, '请选择');
     options('tr-to', cameras, '请选择');
     el('tr-links').replaceChildren(...setup.links.map((link) => element('li', names(link.source) +
       (link.bidirectional ? ' ↔ ' : ' → ') + names(link.target) + ' · ' + link.min_seconds + '–' + link.max_seconds + ' 秒')));
-    el('tr-bundles').replaceChildren(...setup.bundles.map((item) =>
-      element('li', item.source_name + ' · ' + uploadList(item))));
+    el('tr-bundles').replaceChildren(...setup.bundles.map(item => {
+      const row = element('li', item.source_name + ' · ' + uploadList(item));
+      for (const version of item.versions || []) {
+        const device = version.device ? version.device.toUpperCase() + ' · ' + version.backend : '设备未记录';
+        row.append(element('p', '索引 ' + version.model.slice(0, 12) + ' · ' + device, 'help'));
+      }
+      return row;
+    }));
     if (!el('tr-start').value && setup.bundles.length) {
       const earliest = setup.bundles.at(-1).start;
       const latest = setup.bundles.map((item) => item.end).sort().at(-1);
@@ -145,7 +152,7 @@ window.MetaEyeTrajectory = (() => {
       el('tr-end').value = localInput(Math.ceil(Date.parse(latest) / 1000) * 1000);
     }
     setPlan(reloadMap);
-    if (!setup.models.length) message('当前未接入轨迹检索模型，请先准备与录像索引匹配的 ONNX 模型。');
+    if (!setup.models.length) message('当前未接入轨迹检索模型，请先登记建库使用的模型产物。');
     else if (!setup.bundles.length) message('等待首段录像入库，也可以手动导入已生成的索引包。');
     else message('已建库 ' + setup.bundles.length + ' 段录像，选择查询图与时间范围开始检索。');
   }
@@ -240,6 +247,7 @@ window.MetaEyeTrajectory = (() => {
       (result.matched ?? result.candidates.length) + ' 个达到阈值。' +
       ((result.matched ?? 0) > result.candidates.length ? '展示相似度最高的 100 个候选。' : ''), 'muted'));
 
+    if (result.runtime) panel.append(element('p', '本次比对　' + window.MetaEyeDevice.format(result.runtime), 'help'));
     const missing = gaps(result);
     if (missing.length) {
       const coverage = element('details');
@@ -249,7 +257,7 @@ window.MetaEyeTrajectory = (() => {
       coverage.append(list);
       panel.append(coverage);
     }
-    if (!result.coverage.length) panel.append(element('p', '这个时间范围还没有可检索的录像索引。', 'muted'));
+    if (!result.coverage.length) panel.append(element('p', '当前时段和模态中没有匹配此模型版本的索引。可在下方核对录像版本，再选择对应设备或用原图重算索引。', 'muted'));
 
     if (result.route.length) {
       const timeline = element('ol', null, 'tr-timeline');
@@ -371,6 +379,7 @@ window.MetaEyeTrajectory = (() => {
       if (!(start < end)) throw new Error('结束时间必须晚于开始时间。');
       data.set('start', start.toISOString());
       data.set('end', end.toISOString());
+      data.set('device', await window.MetaEyeDevice.requestDevice('tr', data.get('model')));
       message('正在检索已建库片段…');
       const result = await api(base + '/search', {method: 'POST', body: data});
       render(result);
@@ -404,7 +413,7 @@ window.MetaEyeTrajectory = (() => {
       node.reset();
       message(item.duplicate ? '这段录像索引已经存在。' : '已导入 ' + item.tracks + ' 个行人片段。');
     });
-    el('tr-model').addEventListener('change', modelDownloads);
+    el('tr-model').addEventListener('change', () => { modelDownloads(); window.MetaEyeDevice.show('tr'); });
     el('tr-history').addEventListener('change', async (event) => {
       if (!event.target.value) return;
       try { render(await api(base + '/queries/' + event.target.value)); }
