@@ -2,11 +2,9 @@
 from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 import io
-import os
 import re
 from pathlib import Path
 import sqlite3
-from uuid import uuid4
 from zipfile import BadZipFile, ZipFile
 
 from fastapi import HTTPException
@@ -14,6 +12,7 @@ from PIL import Image, ImageOps
 from pydantic import ValidationError
 
 from metaeye.trajectory_schema import Bundle, MAX_ARCHIVE, MAX_EXPANDED_ARCHIVE, MAX_TRACKS, MODALITIES
+from .sqlite_backup import backup_before_migration
 
 
 def utc(value):
@@ -45,15 +44,7 @@ def _ensure_schema(db, path):
     db.execute("BEGIN IMMEDIATE")
     if not _table(db, "local_frames"):
         if _table(db, "tracks"):
-            # A second read connection gets a consistent pre-migration snapshot while writers are excluded.
-            backup = path.with_name(f"trajectory.before-frame-links.{uuid4().hex}.sqlite")
-            temporary = backup.with_suffix(".partial")
-            try:
-                with closing(sqlite3.connect(path)) as source, closing(sqlite3.connect(temporary)) as target:
-                    source.backup(target)
-                os.replace(temporary, backup)
-            finally:
-                temporary.unlink(missing_ok=True)
+            backup_before_migration(path, "frame-links")
         for statement in _SCHEMA.split(";"):
             if statement.strip():
                 db.execute(statement)
@@ -173,21 +164,31 @@ def import_index(workspace_dir, source, model_hashes, *, recording_id=None):
                 raise HTTPException(409, "索引使用的模型与网站上的模型不同，请用当前模型重新建库。")
             with trajectory_db(workspace_dir) as connection:
                 connection.execute("BEGIN IMMEDIATE")
-                existing = connection.execute("SELECT tracks FROM bundles WHERE id=?", (bundle.id,)).fetchone()
+                source_key = (bundle.camera, bundle.model_sha256, bundle.source_name,
+                              utc(bundle.start), utc(bundle.start + timedelta(seconds=bundle.duration)))
+                existing = connection.execute("""
+                    SELECT tracks, (camera=? AND model=? AND source_name=? AND start=? AND end=?) AS same_source
+                    FROM bundles WHERE id=?
+                """, (*source_key, bundle.id)).fetchone()
                 if existing and recording_id is None:
-                    return {"id": bundle.id, "tracks": existing["tracks"], "duplicate": True}
+                    if existing["tracks"] or not bundle.tracks or bundle.version != 1:
+                        return {"id": bundle.id, "tracks": existing["tracks"], "duplicate": True}
+                    if not existing["same_source"]:
+                        raise HTTPException(409, "索引编号已存在，但录像来源、模型或时段不一致。")
                 camera = connection.execute("SELECT * FROM cameras WHERE id=?", (bundle.camera,)).fetchone()
                 if not camera or camera["modality"] != bundle.modality:
                     raise HTTPException(409, "请先在地图上登记该摄像头，并使编号与模态和索引包一致。")
-                if existing:
+                if existing and recording_id is None:
+                    # Fill a matching empty offline index in place. The inserts below validate every track.
+                    connection.execute("UPDATE bundles SET tracks=? WHERE id=?", (len(bundle.tracks), bundle.id))
+                else:
                     # A previously uploaded package can never grant access to local video.
-                    # Rebuild a worker import from the trusted package before attaching local references.
-                    connection.execute("DELETE FROM local_frames WHERE track IN (SELECT id FROM tracks WHERE bundle=?)", (bundle.id,))
-                    connection.execute("DELETE FROM tracks WHERE bundle=?", (bundle.id,))
-                    connection.execute("DELETE FROM bundles WHERE id=?", (bundle.id,))
-                connection.execute("INSERT INTO bundles(id,camera,model,source_name,start,end,tracks) VALUES(?,?,?,?,?,?,?)",
-                                   (bundle.id, bundle.camera, bundle.model_sha256, bundle.source_name,
-                                    utc(bundle.start), utc(bundle.start + timedelta(seconds=bundle.duration)), len(bundle.tracks)))
+                    if existing:
+                        connection.execute("DELETE FROM local_frames WHERE track IN (SELECT id FROM tracks WHERE bundle=?)", (bundle.id,))
+                        connection.execute("DELETE FROM tracks WHERE bundle=?", (bundle.id,))
+                        connection.execute("DELETE FROM bundles WHERE id=?", (bundle.id,))
+                    connection.execute("INSERT INTO bundles(id,camera,model,source_name,start,end,tracks) VALUES(?,?,?,?,?,?,?)",
+                                       (bundle.id, *source_key, len(bundle.tracks)))
                 for index, track in enumerate(bundle.tracks):
                     snapshot = track.start if track.snapshot is None else track.snapshot
                     if not track.start < track.end <= bundle.duration or not track.start <= snapshot <= track.end:
@@ -207,4 +208,4 @@ def import_index(workspace_dir, source, model_hashes, *, recording_id=None):
                                            (f"{bundle.id}-{index}", recording_id, track.frame.model_dump_json()))
     except (BadZipFile, KeyError, ValidationError, RuntimeError, NotImplementedError, OverflowError) as error:
         raise HTTPException(422, "索引包格式无效，请导入本地建库脚本生成的 ZIP。") from error
-    return {"id": bundle.id, "tracks": len(bundle.tracks), "duplicate": bool(existing)}
+    return {"id": bundle.id, "tracks": len(bundle.tracks), "duplicate": bool(existing and recording_id is not None)}

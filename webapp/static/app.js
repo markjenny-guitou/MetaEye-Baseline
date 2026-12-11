@@ -235,7 +235,10 @@ function showImage(item, options = {}) {
   $('dialog-title').textContent = item.label;
   $('detail-image').src = item.url;
   $('detail-image').alt = item.label;
-  $('detail-meta').innerHTML = `<p>图像模态：${names[item.modality]}</p><p>来源：${esc(item.camera || '公开数据集')}</p>${item.created_at ? `<p>采集时间：${esc(formatTime(item.created_at))}</p>` : '<p>公开数据集图像未提供本次演示的采集时间。</p>'}${options.review ? `<p>相似度：<span class="num">${item.score.toFixed(4)}</span>，不是身份确认概率。</p><p>模型：${esc(options.output.model_name)} / ${esc(options.output.stage)}</p>` : ''}`;
+  const timeSource = {frame_received: '本机收到预览帧', browser_snapshot: '浏览器截取画面'}[item.capture_time_source];
+  const captured = item.captured_at ? `${formatTime(item.captured_at)}（${timeSource || '来源未知'}）` : '未知';
+  const times = `<p>画面时间　${esc(captured)}</p>` + (item.created_at ? `<p>保存时间　${esc(formatTime(item.created_at))}</p>` : '');
+  $('detail-meta').innerHTML = `<p>图像模态：${names[item.modality]}</p><p>来源：${esc(item.camera || '公开数据集')}</p>${times}${options.review ? `<p>相似度：<span class="num">${item.score.toFixed(4)}</span>，不是身份确认概率。</p><p>模型：${esc(options.output.model_name)} / ${esc(options.output.stage)}</p>` : ''}`;
   $('detail-actions').innerHTML = options.review ? '<button class="button primary" id="confirm-candidate">人工标记为匹配候选</button><button class="button quiet" id="revoke-review">恢复待复核</button>' : '<button class="button primary" id="detail-query">将此图用于查询</button>';
   if (options.review) {
     $('confirm-candidate').onclick = guarded(() => saveReview('candidate', item.id));
@@ -246,7 +249,7 @@ function showImage(item, options = {}) {
   if (!$('image-dialog').open) $('image-dialog').showModal();
 }
 
-async function uploadImage(file, {modality, label = '', camera = '本地上传', gallery = false}) {
+async function uploadImage(file, {modality, label = '', camera = '本地上传', gallery = false, capturedAt, timeSource}) {
   if (file.size > 12 * 1024 * 1024) throw new Error('图片超过 12 MB，请裁剪或压缩后上传。');
   const form = new FormData();
   form.append('file', file, file.name || 'camera-crop.png');
@@ -254,8 +257,12 @@ async function uploadImage(file, {modality, label = '', camera = '本地上传',
   form.append('label', label);
   form.append('camera', camera);
   form.append('in_gallery', String(gallery));
+  if (capturedAt) {
+    form.append('captured_at', capturedAt);
+    form.append('capture_time_source', timeSource);
+  }
   const result = await api('/api/images', {method: 'POST', body: form});
-  if (gallery) await refreshCounts();
+  if (gallery) await refreshCounts().catch(() => toast('图片已保存，图库数量可在图库页刷新。'));
   return result;
 }
 
@@ -459,6 +466,7 @@ async function pollNetworkCamera(preview) {
         canvas.getContext('2d').drawImage(bitmap, 0, 0);
         if (!preview.frame) showLivePreview(true);
         preview.frame = Number(response.headers.get('X-Camera-Frame'));
+        preview.receivedAt = response.headers.get('X-Frame-Received-At');
         preview.lastFrameAt = performance.now();
       } finally { bitmap.close(); }
     }
@@ -528,14 +536,15 @@ function changeCameraType() {
   $('device-message').textContent = network ? '填写设备账号后连接，画面在本机预览。' : '浏览器将请求本机摄像头权限。';
 }
 
-async function showSnapshot(url, label, source = '导入的本地图片') {
+async function showSnapshot(url, label, source = '导入的本地图片', capturedAt = null, timeSource = null) {
   const decoded = new Image();
   decoded.src = url;
   try { await decoded.decode(); }
   catch { throw new Error('无法读取场景图片，请选择有效的图片文件。'); }
   $('capture-image').src = url;
   await $('capture-image').decode();
-  state.snapshot = {url, label, width: $('capture-image').naturalWidth, height: $('capture-image').naturalHeight};
+  state.snapshot = {label, capturedAt, timeSource, width: $('capture-image').naturalWidth, height: $('capture-image').naturalHeight};
+  $('saved-capture-link').hidden = true;
   state.crop = null;
   $('capture-image').hidden = false;
   $('camera-video').hidden = true;
@@ -545,7 +554,7 @@ async function showSnapshot(url, label, source = '导入的本地图片') {
   $('capture-gallery').disabled = false;
   $('reset-crop').disabled = false;
   $('capture-title').textContent = '截图与行人选区';
-  setPreviewSource(`截图来源：${source}`);
+  setPreviewSource(`截图来源：${source}${capturedAt ? ' · 画面时间 ' + formatTime(capturedAt) : ''}`);
   $('crop-help').textContent = '拖动框选完整行人；未框选时使用全图。';
 }
 
@@ -554,7 +563,7 @@ async function snapshotCamera() {
   if (preview?.frame) {
     const url = $('network-preview').toDataURL('image/png');
     $('take-snapshot').disabled = true;
-    await showSnapshot(url, $('camera-label').value || '网络摄像头截图', preview.source);
+    await showSnapshot(url, $('camera-label').value || '网络摄像头截图', preview.source, preview.receivedAt, 'frame_received');
     if (networkPreview === preview) {
       $('network-preview').hidden = true;
       $('resume-preview').hidden = false;
@@ -568,8 +577,9 @@ async function snapshotCamera() {
   const canvas = document.createElement('canvas');
   canvas.width = video.videoWidth; canvas.height = video.videoHeight;
   canvas.getContext('2d').drawImage(video, 0, 0);
+  const capturedAt = new Date().toISOString();
   const localSource = state.stream.getVideoTracks()[0]?.label || '本机摄像头';
-  await showSnapshot(canvas.toDataURL('image/png'), $('camera-label').value || '摄像头截图', localSource);
+  await showSnapshot(canvas.toDataURL('image/png'), $('camera-label').value || '摄像头截图', localSource, capturedAt, 'browser_snapshot');
   stopCamera();
   $('camera-state').textContent = '截图已就绪 / 设备已释放';
 }
@@ -630,11 +640,22 @@ async function useCapture(gallery) {
   if (state.busy) throw new Error('请等待当前检索完成后再提交截图。');
   $('capture-query').disabled = true; $('capture-gallery').disabled = true;
   try {
+    const snapshot = state.snapshot;
+    const modality = $('camera-modality').value;
+    const camera = $('camera-label').value || '本机截图';
     const file = await cropFile();
-    const item = await uploadImage(file, {modality: $('camera-modality').value, label: state.snapshot.label, camera: $('camera-label').value || '本机截图', gallery});
-    if (gallery) { toast('已加入本地图库，对应模型特征在首次检索时生成。'); $('device-message').textContent = '已保存选区，可继续采集其他行人。'; }
-    else { await setQuery(item); location.hash = 'search'; toast('行人选区已设为查询图。目标图库请按需要选择。'); }
-  } finally { $('capture-query').disabled = false; $('capture-gallery').disabled = false; }
+    const item = await uploadImage(file, {modality, label: snapshot.label, camera, gallery, capturedAt: snapshot.capturedAt, timeSource: snapshot.timeSource});
+    if (gallery) {
+      const link = $('saved-capture-link');
+      link.href = '?' + new URLSearchParams({gsource: 'local', gmod: item.modality, saved: item.id}) + '#gallery';
+      link.hidden = false;
+      $('device-message').textContent = `已将这张${names[item.modality]}选区保存到手动图库。`;
+      toast('已加入本地手动图库。');
+    } else { await setQuery(item); location.hash = 'search'; toast('行人选区已设为查询图。目标图库请按需要选择。'); }
+  } finally {
+    $('capture-query').disabled = $('capture-image').hidden;
+    $('capture-gallery').disabled = $('capture-image').hidden;
+  }
 }
 
 window.addEventListener('hashchange', route);
@@ -658,6 +679,13 @@ $('upload-query').addEventListener('click', () => $('query-file').click());
 $('query-file').addEventListener('change', guarded(async (event) => { const file = event.target.files[0]; if (!file) return; try { if (state.busy) throw new Error('请等待当前检索完成。'); const item = await uploadImage(file, {modality: $('query-modality').value}); await setQuery(item); toast('图片已载入，可发起真实检索。'); } finally { event.target.value = ''; } }));
 $('query-detail').addEventListener('click', () => { if (state.query) showImage(state.query); });
 $('close-dialog').addEventListener('click', () => $('image-dialog').close());
+$('image-dialog').addEventListener('close', () => {
+  const url = new URL(location.href);
+  if (url.searchParams.has('saved')) {
+    url.searchParams.delete('saved');
+    history.replaceState(null, '', url);
+  }
+});
 $('image-dialog').addEventListener('click', (event) => { if (event.target === $('image-dialog')) { const rect = $('image-dialog').getBoundingClientRect(); if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) $('image-dialog').close(); } });
 $('no-match').addEventListener('click', guarded(() => saveReview('no_match')));
 ['gallery-source', 'gallery-modality', 'camera-gallery-modality'].forEach((id) => $(id).addEventListener('change', () => {
@@ -731,5 +759,13 @@ async function init() {
   }
   catch (error) { $('connection-status').textContent = '本地服务未连接'; $('connection-error').textContent = `${error.message} 请通过“启动玄瞳网页.cmd”启动后刷新页面。`; $('connection-error').hidden = false; $('model-notice').textContent = '等待本地服务连接。'; $('sample-strip').innerHTML = '<p class="muted">样例暂时无法读取。</p>'; }
   finally { state.initializing = false; saveFilters(); }
+  const saved = new URL(location.href).searchParams.get('saved');
+  if (saved && location.hash === '#gallery') {
+    try {
+      const item = await api('/api/images/' + encodeURIComponent(saved));
+      if (item.source !== 'local' || !item.in_gallery) throw new Error('这张图片尚未加入本地手动图库。');
+      if (location.hash === '#gallery') showImage(item);
+    } catch (error) { toast(error.message); }
+  }
 }
 init();

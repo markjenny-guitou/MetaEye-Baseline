@@ -13,7 +13,7 @@
   <script src="/static/team.js?v=0.4.1" defer></script>
   <script src="/static/trajectory.js?v=0.5.0" defer></script>
   <script src="/static/camera-gallery.js?v=0.5.1" defer></script>
-  <script src="/static/app.js?v=0.5.1" defer></script>
+  <script src="/static/app.js?v=0.5.2" defer></script>
 </head>
 <body>
   <a class="skip" href="#workspace">跳到工作区</a>
@@ -97,11 +97,14 @@
           <div id="local-fields" hidden><label for="camera-select">本机视频设备</label><select id="camera-select"><option value="">连接时选择默认设备</option></select></div>
           <label for="camera-modality">设备真实成像模态</label><select id="camera-modality"><option value="visible">可见光</option><option value="thermal">红外（需真实红外设备）</option></select><label for="camera-label">设备名称</label><input id="camera-label" value="皓视通摄像头" maxlength="80">
           <div class="two-actions"><button class="button primary" id="connect-camera">连接网络摄像头</button><button class="button quiet" id="stop-camera" disabled>断开</button></div>
+          <p class="help">连接后可实时预览。在采集电脑启动录制和建库后，检测到的行人代表图会累积到录像图库。</p>
+          <a class="text-button" href="?gsource=camera#gallery" target="_blank" rel="noopener">查看摄像头录像图库 ↗</a>
           <button class="button quiet wide" id="take-snapshot" disabled><svg class="icon" aria-hidden="true"><use href="#i-camera"/></svg>截取当前画面</button>
           <button class="button quiet wide" id="resume-preview" hidden>返回实时预览</button>
           <button class="text-button" id="import-scene">导入本地图片进行框选</button><input id="scene-file" type="file" accept="image/png,image/jpeg,image/bmp,image/webp" hidden>
           <div class="rule"></div><h3>行人选取</h3><p class="help">当前采用手动框选。请保留完整人体，尽量减少背景与其他行人。</p>
           <button class="button primary wide" id="capture-query" disabled>将选区用于查询</button><button class="button quiet wide" id="capture-gallery" disabled>将选区加入本地图库</button><p id="device-message" class="help" aria-live="polite">填写设备账号后连接，画面在本机预览。</p>
+          <a class="text-button" id="saved-capture-link" target="_blank" rel="noopener" hidden>在图库查看刚保存的图 ↗</a>
         </aside>
       </div>
       <div class="notes-grid"><div><h3>成像类型</h3><p>按设备实际成像方式选择模态。红外补光与热成像设备应分别验证。</p></div><div><h3>网络摄像头</h3><p>可使用海康兼容的 RTSP 主码流或子码流。若连接后无画面，可确认设备已启用 RTSP，并尝试另一条码流。</p></div></div>

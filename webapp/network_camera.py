@@ -1,5 +1,6 @@
 """Read one local RTSP camera and retain only the latest preview frame."""
 
+from datetime import datetime, timezone
 import io
 from ipaddress import IPv4Address, IPv4Network
 import secrets
@@ -64,13 +65,14 @@ class CameraPreview:
                         return
                     if now < next_frame:
                         continue
+                    received_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
                     image = frame.to_image()
                     image.thumbnail((1280, 960))
                     buffer = io.BytesIO()
                     image.save(buffer, format="JPEG", quality=85)
                     sequence += 1
                     with self.lock:
-                        self.frame = (sequence, buffer.getvalue())
+                        self.frame = (sequence, buffer.getvalue(), received_at)
                     next_frame = now + 0.125
         except av.error.HTTPUnauthorizedError:
             message = "摄像头拒绝认证，请核对设备用户名和密码。"
@@ -121,9 +123,9 @@ def preview_frame(session_id: str, after: int = Query(0, ge=0)):
         raise HTTPException(503, failure or "预览已断开。", headers=UNCACHED)
     if frame is None or frame[0] <= after:
         return Response(status_code=204, headers=UNCACHED)
-    sequence, content = frame
+    sequence, content, received_at = frame
     return Response(content, media_type="image/jpeg",
-                    headers={**UNCACHED, "X-Camera-Frame": str(sequence)})
+                    headers={**UNCACHED, "X-Camera-Frame": str(sequence), "X-Frame-Received-At": received_at})
 
 
 @router.delete("/{session_id}", status_code=204)

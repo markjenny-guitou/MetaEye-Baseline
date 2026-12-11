@@ -24,11 +24,12 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFi
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps, UnidentifiedImageError
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field
 
 from .network_camera import router as network_camera_router
 from .paths import ROOT, STATE
 from .model_registry import models
+from .sqlite_backup import backup_before_migration
 from .team import COOKIE, Team
 from .trajectory import create_router as trajectory_router
 
@@ -68,15 +69,26 @@ def initialize_db(connection, path):
     with SCHEMA_LOCK:
         if path in INITIALIZED:
             return
-        connection.executescript("""CREATE TABLE IF NOT EXISTS images (
+        connection.execute("BEGIN IMMEDIATE")
+        tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "images" in tables and "image_capture" not in tables:
+            backup_before_migration(path, "image-capture-time")
+        schema = """CREATE TABLE IF NOT EXISTS images (
             id TEXT PRIMARY KEY, modality TEXT NOT NULL, label TEXT NOT NULL,
             camera TEXT NOT NULL, created_at TEXT NOT NULL, in_gallery INTEGER NOT NULL,
             width INTEGER NOT NULL, height INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS image_capture (
+            image_id TEXT PRIMARY KEY REFERENCES images(id), captured_at TEXT NOT NULL, capture_time_source TEXT NOT NULL
+        );
         CREATE TABLE IF NOT EXISTS records (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, payload TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS training_files (
             id TEXT PRIMARY KEY, name TEXT NOT NULL, size INTEGER NOT NULL, created_at TEXT NOT NULL
-        );""")
+        );"""
+        for statement in schema.split(";"):
+            if statement.strip():
+                connection.execute(statement)
+        connection.commit()
         INITIALIZED.add(path)
 
 
@@ -98,6 +110,8 @@ def public_image(item):
 
 
 class Catalog:
+    local_image_select = """SELECT i.*, c.captured_at, c.capture_time_source FROM images i
+                            LEFT JOIN image_capture c ON c.image_id=i.id"""
     def __init__(self):
         self.regdb = {}
         self.by_path = {}
@@ -136,7 +150,7 @@ class Catalog:
         if image_id in self.regdb:
             return self.regdb[image_id]
         with db() as connection:
-            row = connection.execute("SELECT * FROM images WHERE id=?", (image_id,)).fetchone()
+            row = connection.execute(self.local_image_select + " WHERE i.id=?", (image_id,)).fetchone()
         if row is None:
             raise HTTPException(404, "图片不存在，请重新选择查询图。")
         return dict(row) | {"source": "local", "path": workspace() / "images" / f"{row['id']}.png"}
@@ -146,7 +160,8 @@ class Catalog:
         if source in {"local", "all"}:
             with db() as connection:
                 rows = connection.execute(
-                    "SELECT * FROM images WHERE modality=? AND in_gallery=1 ORDER BY created_at DESC, id", (modality,)).fetchall()
+                    self.local_image_select + " WHERE i.modality=? AND i.in_gallery=1 ORDER BY i.created_at DESC, i.id",
+                    (modality,)).fetchall()
             image_directory = workspace() / "images"
             items += [dict(row) | {"source": "local", "path": image_directory / f"{row['id']}.png"} for row in rows]
         return items
@@ -419,9 +434,18 @@ def image_metadata(image_id: str):
 
 @app.post("/api/images")
 async def upload(file: UploadFile = File(...), modality: str = Form(...),
-                 label: str = Form(""), camera: str = Form("本地上传"), in_gallery: bool = Form(False)):
+                 label: str = Form(""), camera: str = Form("本地上传"), in_gallery: bool = Form(False),
+                 captured_at: AwareDatetime | None = Form(None), capture_time_source: str | None = Form(None)):
     if modality not in MODALITIES:
         raise HTTPException(422, "请选择真实图像的模态。")
+    if (captured_at is None) != (capture_time_source is None) or capture_time_source not in {
+        None, "frame_received", "browser_snapshot"
+    }:
+        raise HTTPException(422, "截图时间和时间来源须一起提供。")
+    try:
+        captured_utc = captured_at.astimezone(timezone.utc).isoformat(timespec="milliseconds") if captured_at else None
+    except (OverflowError, ValueError) as error:
+        raise HTTPException(422, "截图时间超出允许范围。") from error
     raw = await file.read(MAX_UPLOAD + 1)
     await file.close()
     if len(raw) > MAX_UPLOAD:
@@ -435,11 +459,20 @@ async def upload(file: UploadFile = File(...), modality: str = Form(...),
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
         raise HTTPException(422, "无法读取图片，请选择 JPG、PNG、BMP 或 WebP 图片。")
     image_id = uuid.uuid4().hex
-    decoded.save(workspace() / "images" / f"{image_id}.png")
     label = (label.strip() or Path(file.filename or "行人截图").name)[:100]
-    with db() as connection:
-        connection.execute("INSERT INTO images VALUES (?,?,?,?,?,?,?,?)",
-                           (image_id, modality, label, camera.strip()[:80], now(), int(in_gallery), decoded.width, decoded.height))
+    image_path = workspace() / "images" / f"{image_id}.png"
+    try:
+        with db() as connection:
+            decoded.save(image_path)
+            saved_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+            connection.execute("INSERT INTO images VALUES (?,?,?,?,?,?,?,?)",
+                               (image_id, modality, label, camera.strip()[:80], saved_at, int(in_gallery), decoded.width, decoded.height))
+            if captured_utc is not None:
+                connection.execute("INSERT INTO image_capture(image_id,captured_at,capture_time_source) VALUES(?,?,?)",
+                                   (image_id, captured_utc, capture_time_source))
+    except Exception:
+        image_path.unlink(missing_ok=True)
+        raise
     return public_image(catalog.get(image_id))
 
 

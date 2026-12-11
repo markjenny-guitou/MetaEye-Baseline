@@ -73,12 +73,13 @@ class Tracklet:
 class ShortTrackTracker:
     """Associate detections in one segment by overlap; retain at most three crops per track."""
 
-    def __init__(self):
+    def __init__(self, max_gap_seconds):
+        self.max_gap_seconds = max_gap_seconds
         self.active = []
 
     def step(self, moment, image, detections, index, pts, time_base):
-        expired = [track for track in self.active if moment - track.end > 1.0]
-        self.active = [track for track in self.active if moment - track.end <= 1.0]
+        expired = [track for track in self.active if moment - track.end > self.max_gap_seconds]
+        self.active = [track for track in self.active if moment - track.end <= self.max_gap_seconds]
         pairs = [(overlap(track.box, box), i, j) for i, track in enumerate(self.active)
                  for j, (box, _) in enumerate(detections)]
         linked_tracks, linked_boxes = set(), set()
@@ -121,13 +122,15 @@ class PedestrianDetector:
 
 def extract(video, detector, fps, finish):
     """Decode in display order. Send completed tracks downstream before decoding more."""
-    tracker = ShortTrackTracker()
+    sample_interval = 1 / fps
     first_time, last_time, next_sample = None, 0.0, 0.0
     with av.open(str(video)) as container:
         if not container.streams.video:
             raise ValueError("The file contains no video stream.")
         stream = container.streams.video[0]
         video_fps = float(stream.average_rate or 25)
+        # Sampling waits for the next decoded frame at or after the target time.
+        tracker = ShortTrackTracker(max(1.0, sample_interval + 1 / video_fps))
         for index, frame in enumerate(container.decode(video=0)):
             pts, time_base = frame.pts, frame.time_base
             if pts is None or time_base is None:
@@ -143,7 +146,7 @@ def extract(video, detector, fps, finish):
                 raise ValueError("Split recordings longer than 24 hours before indexing.")
             if moment + 1e-5 < next_sample:
                 continue
-            next_sample = moment + 1 / fps
+            next_sample = moment + sample_interval
             image = frame.to_image().convert("RGB")
             finish(tracker.step(moment, image, list(detector(image)), index, pts, time_base))
         if next_sample == 0:
