@@ -127,9 +127,10 @@ def run(args):
         segment = queue.register_file(args.video, args.camera, args.modality, args.start)
         print(f"已登记录像 {segment.id}，使用 worker 处理。")
     elif args.command == "worker":
-        from .worker import consume
+        from uuid import uuid4
+        from .index_job import run_worker
 
-        return int(bool(consume(queue, STATE, load_indexer(args), drain=args.drain)))
+        return int(bool(run_worker(queue, STATE, args, uuid4().hex, drain=args.drain)))
     elif args.command == "reindex":
         from .reindex import reindex_missing
 
@@ -137,6 +138,7 @@ def run(args):
         print(f"本次完成 {count} 段。同一模型产物已存在的索引自动跳过。", flush=True)
     else:
         from .collection import collect
+        from .worker_process import WORKER_OPTIONS
 
         config = camera_connection(args)
         seconds = 600 if args.trial else args.seconds
@@ -145,7 +147,8 @@ def run(args):
         print(f"机位 {args.camera}，{length}，数据目录 {queue.root}", flush=True)
         collect(queue, STATE, config, args.camera, args.modality, seconds=seconds, mode=mode,
                 segment_seconds=args.segment_seconds, min_free_bytes=args.min_free_gib * 1024**3,
-                indexer_factory=(lambda: load_indexer(args)) if args.command == "live" else None)
+                auto_index=args.command == "live",
+                worker_options={key: getattr(args, key, None) for key in WORKER_OPTIONS})
     return 0
 
 

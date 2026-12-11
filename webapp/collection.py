@@ -36,7 +36,7 @@ def start_job(workspace, spec):
     sessions = RecordingSessions(SegmentQueue(workspace / "capture"))
     existing = sessions.status(spec.camera)
     if existing and existing["active"]:
-        raise HTTPException(409, "这个机位已经在采集或处理最后的录像。")
+        raise HTTPException(409, "这个机位已有采集任务。")
     if spec.connection is not None:
         config = spec.connection
     elif spec.preview:
@@ -105,12 +105,14 @@ def create_router(workspace):
     @router.get("/status")
     def status(camera: str = Query(pattern=CAMERA_ID)):
         root = workspace()
-        sessions = RecordingSessions(SegmentQueue(root / "capture"))
+        queue = SegmentQueue(root / "capture")
+        sessions = RecordingSessions(queue)
         with trajectory_db(root) as db:
             count, retained = db.execute("""SELECT COALESCE(SUM(t.images),0),COALESCE(SUM(b.tracks),0)
                 FROM bundles b JOIN bundle_image_totals t ON t.bundle=b.id WHERE b.camera=?""", (camera,)).fetchone()
         return {"camera": camera, "images": count, "retained": retained, "last_worker_settings": last_worker_settings(root),
-                "job": sessions.status(camera), "detector": sessions.detector_status(camera), "cameras": sessions.cameras()}
+                "job": sessions.status(camera), "indexing": queue.indexing_status(camera),
+                "detector": sessions.detector_status(camera), "cameras": sessions.cameras()}
 
     @router.post("/start", status_code=202)
     async def start(request: Request):

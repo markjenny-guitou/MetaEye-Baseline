@@ -64,9 +64,9 @@ class RecordingSessions:
                 if isinstance(exc, RecordingError):
                     detail = str(exc)
                 elif isinstance(exc, ImportError):
-                    detail = "采集环境缺少行人检测依赖，请安装项目的 torch、torchvision 及采集依赖。"
+                    detail = "录像环境缺少所需依赖，请检查采集解释器和 PyAV 安装。"
                 else:
-                    detail = "采集任务失败，请核对检测模型、视频输入及本地磁盘。"
+                    detail = "录像任务失败，请核对视频输入及本地磁盘。"
                 job.finish("failed", detail)
                 raise
             else:

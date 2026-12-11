@@ -15,7 +15,7 @@
   <script src="/static/camera-gallery.js?v=0.10.0" defer></script>
   <script src="/static/reid-device.js?v=0.9.0" defer></script>
   <script src="/static/capture-settings.js?v=1" defer></script>
-  <script src="/static/collection.js?v=0.9.0" defer></script>
+  <script src="/static/collection.js?v=0.11.0" defer></script>
   <script src="/static/retention.js?v=0.8.0" defer></script>
   <script src="/static/app.js?v=0.10.0" defer></script>
 </head>
@@ -134,6 +134,7 @@
             <div class="two-actions"><button type="button" class="button primary" id="collection-start" disabled>开始采集</button><button type="button" class="button quiet" id="collection-stop" disabled>停止采集</button></div>
             <p class="help" id="collection-state" role="status"></p>
             <p class="help" id="collection-timing"></p>
+            <p class="help" id="collection-indexing" role="status" hidden></p>
             <p class="help" id="collection-detector" hidden></p>
             <p class="help" id="collection-applied" hidden></p>
             <p class="help" id="collection-count"></p>

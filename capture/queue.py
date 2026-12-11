@@ -13,6 +13,9 @@ import sqlite3
 from uuid import uuid4
 
 
+WORKER_INTERRUPTED = "建库进程已退出，已封段录像可继续建库。"
+
+
 class QueueBusy(RuntimeError):
     """An operating-system lock is owned by another recorder or worker."""
 
@@ -44,16 +47,27 @@ class SegmentQueue:
         self.media = self.root / "recordings"
         self.media.mkdir(exist_ok=True)
         with self._db() as db:
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS segments (
-                    id TEXT PRIMARY KEY, camera TEXT NOT NULL, modality TEXT NOT NULL,
-                    path TEXT NOT NULL UNIQUE, start TEXT NOT NULL, session TEXT,
-                    state TEXT NOT NULL, bundle TEXT, error TEXT
-                );
-                CREATE INDEX IF NOT EXISTS segments_pending ON segments(state,start);
-                CREATE INDEX IF NOT EXISTS segments_session ON segments(session,camera,start);
-                CREATE UNIQUE INDEX IF NOT EXISTS segments_bundle ON segments(bundle);
-            """)
+            ready = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='worker_status'"
+            if db.execute(ready).fetchone():
+                return
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute(ready).fetchone():
+                return
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='segments'").fetchone():
+                from webapp.sqlite_backup import backup_before_migration
+                backup_before_migration(self.root / "capture.sqlite", "worker-status")
+            db.execute("""CREATE TABLE IF NOT EXISTS segments (
+                id TEXT PRIMARY KEY, camera TEXT NOT NULL, modality TEXT NOT NULL,
+                path TEXT NOT NULL UNIQUE, start TEXT NOT NULL, session TEXT,
+                state TEXT NOT NULL, bundle TEXT, error TEXT
+            )""")
+            db.execute("CREATE INDEX IF NOT EXISTS segments_pending ON segments(state,start)")
+            db.execute("CREATE INDEX IF NOT EXISTS segments_session ON segments(session,camera,start)")
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS segments_bundle ON segments(bundle)")
+            db.execute("CREATE INDEX IF NOT EXISTS segments_camera_state ON segments(camera,state)")
+            db.execute("""CREATE TABLE worker_status (
+                slot INTEGER PRIMARY KEY CHECK(slot=1), attempt TEXT NOT NULL,
+                state TEXT NOT NULL, detail TEXT NOT NULL, updated_at TEXT NOT NULL)""")
 
     @contextmanager
     def _db(self):
@@ -165,7 +179,70 @@ class SegmentQueue:
         with self._lock("worker"):
             with self._db() as db:
                 db.execute("UPDATE segments SET state='pending' WHERE state='processing'")
+                db.execute("""UPDATE worker_status SET state='unavailable',detail=?,updated_at=?
+                    WHERE slot=1 AND state IN ('starting','running')""",
+                    (WORKER_INTERRUPTED, datetime.now(timezone.utc).isoformat()))
             yield
+
+    @contextmanager
+    def worker_attempt(self, attempt_id):
+        """The lease spans detector initialization, segment claims and feature extraction."""
+        with self.worker_lock():
+            with self._db() as db:
+                db.execute("""INSERT OR REPLACE INTO worker_status VALUES (1,?,'starting','',?)""",
+                           (attempt_id, datetime.now(timezone.utc).isoformat()))
+            try:
+                yield
+            except KeyboardInterrupt:
+                self._finish_worker(attempt_id, "idle", "")
+                raise
+            except BaseException as error:
+                # This worker only receives model and local file settings, never camera credentials.
+                detail = getattr(error, "detail", None) or str(error) or type(error).__name__
+                self._finish_worker(attempt_id, "unavailable", str(detail)[:500])
+                raise
+            else:
+                self._finish_worker(attempt_id, "idle", "")
+
+    def worker_ready(self, attempt_id):
+        with self._db() as db:
+            db.execute("""UPDATE worker_status SET state='running',updated_at=?
+                WHERE slot=1 AND attempt=? AND state='starting'""",
+                (datetime.now(timezone.utc).isoformat(), attempt_id))
+
+    def _finish_worker(self, attempt_id, state, detail):
+        # Caller holds the workspace worker lease. Never return another worker's segment.
+        with self._db() as db:
+            changed = db.execute("""UPDATE worker_status SET state=?,detail=?,updated_at=?
+                WHERE slot=1 AND attempt=? AND state IN ('starting','running')""",
+                (state, detail, datetime.now(timezone.utc).isoformat(), attempt_id))
+            if changed.rowcount:
+                db.execute("UPDATE segments SET state='pending' WHERE state='processing'")
+            return bool(changed.rowcount)
+
+    def worker_exited(self, attempt_id, detail, *, launched_at=None):
+        """Recover a native exit or launch failure without overwriting a successor's status."""
+        try:
+            with self._lock("worker"):
+                if self._finish_worker(attempt_id, "unavailable", detail):
+                    return True
+                if launched_at is None:
+                    return False
+                with self._db() as db:
+                    # A failed spawn can predate the child's first transaction. Take the
+                    # slot only if no newer owner reported, or refine the polling fallback.
+                    updated = db.execute("""INSERT INTO worker_status VALUES (1,?,'unavailable',?,?)
+                        ON CONFLICT(slot) DO UPDATE SET attempt=excluded.attempt,state=excluded.state,
+                        detail=excluded.detail,updated_at=excluded.updated_at
+                        WHERE worker_status.updated_at < ?
+                           OR (worker_status.attempt=? AND worker_status.detail=?)""",
+                        (attempt_id, detail, datetime.now(timezone.utc).isoformat(), launched_at,
+                         attempt_id, WORKER_INTERRUPTED))
+                    if updated.rowcount:
+                        db.execute("UPDATE segments SET state='pending' WHERE state='processing'")
+                    return bool(updated.rowcount)
+        except QueueBusy:
+            return False
 
     @contextmanager
     def recorder_lock(self, camera):
@@ -176,9 +253,10 @@ class SegmentQueue:
                                   (camera,)).fetchall()
                 for row in rows:
                     if self._segment(row).path.is_file():
-                        db.execute("UPDATE segments SET state='pending' WHERE id=?", (row["id"],))
+                        db.execute("UPDATE segments SET state='pending' WHERE id=? AND state='recording'",
+                                   (row["id"],))
                     else:
-                        db.execute("UPDATE segments SET state='incomplete', error=? WHERE id=?",
+                        db.execute("UPDATE segments SET state='incomplete', error=? WHERE id=? AND state='recording'",
                                    ("录制中断，保留未封装的临时文件。", row["id"]))
             yield
 
@@ -219,6 +297,22 @@ class SegmentQueue:
         with self._db() as db:
             return db.execute("""SELECT 1 FROM segments WHERE camera=?
                 AND state IN ('pending','processing') LIMIT 1""", (camera,)).fetchone() is not None
+
+    def indexing_status(self, camera):
+        """Camera-specific counts and the actual shared detector worker's last state."""
+        capture_metadata(camera, "visible", datetime.now(timezone.utc))
+        with self._db() as db:
+            current = db.execute("SELECT attempt,state FROM worker_status WHERE slot=1").fetchone()
+        if current and current["state"] in ("starting", "running"):
+            self.worker_exited(current["attempt"], WORKER_INTERRUPTED)
+        with self._db() as db:
+            db.execute("BEGIN")
+            counts = dict.fromkeys(("pending", "processing", "failed"), 0)
+            counts.update(dict(db.execute("""SELECT state,count(*) FROM segments WHERE camera=?
+                AND state IN ('pending','processing','failed') GROUP BY state""", (camera,))))
+            worker = db.execute("SELECT state,detail,updated_at FROM worker_status WHERE slot=1").fetchone()
+        counts["worker"] = dict(worker) if worker else {"state": "idle", "detail": "", "updated_at": None}
+        return counts
 
     def status(self):
         with self._db() as db:

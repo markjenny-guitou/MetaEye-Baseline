@@ -9,7 +9,6 @@ def main():
         return 1
     from webapp.network_camera import CameraInput
     from webapp.paths import STATE
-    from .__main__ import load_indexer
     from .collection import collect
     from .queue import QueueBusy, SegmentQueue
     from .retention import retention_service
@@ -21,7 +20,7 @@ def main():
         with retention_service(STATE):
             collect(SegmentQueue(STATE / "capture"), STATE, config, spec["camera"], spec["modality"],
                     seconds=600 if spec["mode"] == "trial" else None, mode=spec["mode"],
-                    origin="web", job_id=spec["id"], indexer_factory=load_indexer)
+                    origin="web", job_id=spec["id"], auto_index=True)
     except QueueBusy:
         return 4
     except Exception:
