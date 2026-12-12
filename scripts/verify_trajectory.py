@@ -1,6 +1,7 @@
 """Verify trajectory routing, time filtering, deduplication, review and account boundaries."""
 
 from io import BytesIO
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -26,7 +27,8 @@ from webapp.trajectory import create_router
 
 
 PREFIX = "/api/trajectory"
-MODEL_HASH = "a" * 64
+MODEL_BYTES = b"test only"
+MODEL_HASH = hashlib.sha256(MODEL_BYTES).hexdigest()
 START = "2026-12-05T15:00:00+08:00"
 END = "2026-12-05T15:01:00+08:00"
 VECTOR = np.eye(1, 768, dtype=np.float32)[0]
@@ -59,7 +61,7 @@ class TrajectoryTests(unittest.TestCase):
         cls.encoder = Path(state.name) / "encoder"
         cls.encoder.mkdir()
         (cls.encoder / "inference.json").write_text(json.dumps({"model_sha256": MODEL_HASH}))
-        (cls.encoder / "inference.onnx").write_bytes(b"test only")
+        (cls.encoder / "inference.onnx").write_bytes(MODEL_BYTES)
         models = [
             {"ready": True, "id": "test-cpu", "backend": "onnx", "name": "Fixture", "stage": "Testing",
              "run_path": cls.encoder}
