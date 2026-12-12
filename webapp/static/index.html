@@ -7,18 +7,18 @@
   <meta name="description" content="玄瞳 MetaEye 本地多模态行人检索工作台，支持公开样例检索、摄像头截图、人工复核与记录导出。">
   <title>玄瞳 MetaEye | 跨模态行人检索工作台</title>
   <link rel="icon" href="/static/mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/app.css?v=0.12.0">
+  <link rel="stylesheet" href="/static/app.css?v=0.13.1">
   <link rel="stylesheet" href="/static/team.css?v=0.4.1">
   <link rel="stylesheet" href="/static/trajectory.css?v=0.5.0">
-  <link rel="stylesheet" href="/static/workspace.css?v=0.12.0">
+  <link rel="stylesheet" href="/static/workspace.css?v=0.13.1">
   <script src="/static/team.js?v=0.4.1" defer></script>
-  <script src="/static/trajectory.js?v=0.12.0" defer></script>
-  <script src="/static/camera-gallery.js?v=0.12.0" defer></script>
-  <script src="/static/reid-device.js?v=0.12.0" defer></script>
-  <script src="/static/capture-settings.js?v=0.12.0" defer></script>
-  <script src="/static/collection.js?v=0.12.0" defer></script>
+  <script src="/static/trajectory.js?v=0.13.1" defer></script>
+  <script src="/static/camera-gallery.js?v=0.13.1" defer></script>
+  <script src="/static/reid-device.js?v=0.13.1" defer></script>
+  <script src="/static/capture-settings.js?v=0.13.1" defer></script>
+  <script src="/static/collection.js?v=0.13.1" defer></script>
   <script src="/static/retention.js?v=0.8.0" defer></script>
-  <script src="/static/app.js?v=0.12.0" defer></script>
+  <script src="/static/app.js?v=0.13.1" defer></script>
 </head>
 <body>
   <a class="skip" href="#workspace">跳到工作区</a>
@@ -142,6 +142,11 @@
             <div class="rule"></div><h3 id="collection-title">录像与建库</h3>
             <div class="field-row"><div><label for="collection-camera">机位编号</label><input id="collection-camera" value="CAM-A" maxlength="32" list="collection-cameras" autocomplete="off" spellcheck="false"><datalist id="collection-cameras"></datalist>
             </div><div><label for="collection-mode">录制模式</label><select id="collection-mode"><option value="continuous">持续录制</option><option value="trial">试录 10 分钟</option></select></div></div>
+            <details class="options" id="session-log"><summary>采集历史</summary>
+              <ul id="session-items" class="tr-index-list"></ul>
+              <button type="button" class="text-button" id="session-prev">上一页</button>
+              <button type="button" class="text-button" id="session-next">下一页</button>
+            </details>
             <details class="options" id="collection-settings-panel"><summary>工作区建库设置</summary>
               <form id="collection-settings">
                 <fieldset disabled>
@@ -209,7 +214,24 @@
         <p class="help"><span id="tr-overview" role="status">正在读取录像…</span><span id="tr-queue" role="status"></span></p>
         <button type="button" class="text-button" id="tr-refresh">刷新</button>
       </div>
+      <section class="record-window" aria-label="录像时间轴">
+        <div class="record-toolbar">
+          <strong id="tr-range" role="status">录像时段</strong>
+          <button class="text-button" type="button" id="tr-latest" hidden>最近可查时段</button>
+        </div>
+        <div id="tr-bars"></div>
+        <div class="help" id="tr-interval" role="status"></div>
+      </section>
       <div id="tr-capture-errors"></div>
+      <details id="tr-recovery" class="options" hidden>
+        <summary>本机建库维护</summary>
+        <div class="tr-downloads">
+          <button type="button" class="text-button" data-action="retry">重试失败段并处理积压</button>
+          <button type="button" class="text-button" data-action="drain">处理积压</button>
+          <button type="button" class="text-button" data-action="reindex">补算当前模型缺失特征</button>
+        </div>
+        <div class="help" role="status" id="tr-task"></div>
+      </details>
       <p id="tr-banner" role="status"></p>
       <div class="tr-workspace">
         <form class="tr-card tr-controls" id="tr-search">
@@ -245,6 +267,8 @@
           </div>
           <p id="tr-point-help" class="help" role="status" hidden></p>
           <div class="tr-query-preview" id="tr-query-preview" hidden><p class="help">本次查询图</p><img id="tr-query-image" alt="此次结果对应的查询图"></div>
+          <div id="tr-stale" hidden><span role="status">以下为查询快照，未随图库更新。</span>
+            <button id="tr-again" type="button" class="text-button">用原图重新查询</button></div>
           <p id="tr-result-summary" class="muted" role="status"></p>
           <div id="tr-result" class="tr-results"></div>
         </div>

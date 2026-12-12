@@ -48,6 +48,8 @@ def arguments():
         command.add_argument("--min-width-ratio", type=float, help="行人框最小宽度占原帧宽度的比例，0 关闭")
         command.add_argument("--min-height-ratio", type=float, help="行人框最小高度占原帧高度的比例，0 关闭")
         command.add_argument("--device", choices=["cpu", "cuda"], help="行人检测设备，默认自动选择；CUDA 显存不足时改用 CPU")
+    reindex.add_argument("--expected-sha", help="只允许使用指定版本的模型补算")
+    worker.add_argument("--retry-failed", action="store_true", help="获得建库锁后重新排队失败录像")
     worker.add_argument("--drain", action="store_true", help="处理完当前积压后退出")
     add.add_argument("video", type=Path)
     add.add_argument("--start", type=datetime.fromisoformat, required=True, help="第一帧的带时区时间")
@@ -134,7 +136,14 @@ def run(args):
     elif args.command == "reindex":
         from .reindex import reindex_missing
 
-        count = reindex_missing(queue, STATE, load_encoder(args))
+        from uuid import uuid4
+        attempt = uuid4().hex
+        with queue.worker_attempt(attempt):
+            encoder = load_encoder(args)
+            if args.expected_sha and encoder.metadata["model_sha256"] != args.expected_sha:
+                raise ValueError("设备实际加载的模型版本已变化。请刷新并重新选择设备。")
+            queue.worker_ready(attempt)
+            count = reindex_missing(queue, STATE, encoder, worker_owned=True)
         print(f"本次完成 {count} 段。同一模型产物已存在的索引自动跳过。", flush=True)
     else:
         from .collection import collect

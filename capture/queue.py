@@ -2,7 +2,7 @@
 
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -47,7 +47,7 @@ class SegmentQueue:
         self.media = self.root / "recordings"
         self.media.mkdir(exist_ok=True)
         with self._db() as db:
-            ready = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='worker_status'"
+            ready = "SELECT 1 FROM sqlite_master WHERE type='index' AND name='segments_window'"
             if db.execute(ready).fetchone():
                 return
             db.execute("BEGIN IMMEDIATE")
@@ -55,17 +55,22 @@ class SegmentQueue:
                 return
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='segments'").fetchone():
                 from webapp.sqlite_backup import backup_before_migration
-                backup_before_migration(self.root / "capture.sqlite", "worker-status")
+                backup_before_migration(self.root / "capture.sqlite", "segment-window")
             db.execute("""CREATE TABLE IF NOT EXISTS segments (
                 id TEXT PRIMARY KEY, camera TEXT NOT NULL, modality TEXT NOT NULL,
                 path TEXT NOT NULL UNIQUE, start TEXT NOT NULL, session TEXT,
                 state TEXT NOT NULL, bundle TEXT, error TEXT
             )""")
+            columns = {r["name"] for r in db.execute("PRAGMA table_info(segments)")}
+            for name, kind in (("end", "TEXT"), ("duration", "REAL"), ("frame_count", "INTEGER"), ("job_id", "TEXT")):
+                if name not in columns:
+                    db.execute(f"ALTER TABLE segments ADD COLUMN {name} {kind}")
+            db.execute("CREATE INDEX segments_window ON segments(start,end)")
             db.execute("CREATE INDEX IF NOT EXISTS segments_pending ON segments(state,start)")
             db.execute("CREATE INDEX IF NOT EXISTS segments_session ON segments(session,camera,start)")
             db.execute("CREATE UNIQUE INDEX IF NOT EXISTS segments_bundle ON segments(bundle)")
             db.execute("CREATE INDEX IF NOT EXISTS segments_camera_state ON segments(camera,state)")
-            db.execute("""CREATE TABLE worker_status (
+            db.execute("""CREATE TABLE IF NOT EXISTS worker_status (
                 slot INTEGER PRIMARY KEY CHECK(slot=1), attempt TEXT NOT NULL,
                 state TEXT NOT NULL, detail TEXT NOT NULL, updated_at TEXT NOT NULL)""")
 
@@ -100,13 +105,22 @@ class SegmentQueue:
                     segment.path.relative_to(self.root).as_posix(),
                     segment.start.isoformat(timespec="microseconds"), segment.session, state))
 
-    def begin_recording(self, camera, modality, start, session):
+    def begin_recording(self, camera, modality, start, session, job_id=None):
         segment = self._new_segment(uuid4().hex, camera, modality, start, ".mkv", session)
         with self._db() as db:
             self._insert(db, segment, "recording")
+            db.execute("UPDATE segments SET job_id=? WHERE id=?", (job_id, segment.id))
         return segment
 
-    def publish(self, segment, temporary):
+    def set_length(self, segment, duration, frames=None):
+        end = segment.start + timedelta(seconds=duration)
+        with self._db() as db:
+            db.execute("""UPDATE segments SET end=?,duration=?,frame_count=COALESCE(?,frame_count)
+                          WHERE id=?""", (end.isoformat(timespec="microseconds"), duration, frames, segment.id))
+
+    def publish(self, segment, temporary, duration=None):
+        if duration:
+            self.set_length(segment, duration)
         # A final filename is visible only once the muxer has written its trailer.
         # claim() also promotes it if the process stops between rename and commit.
         os.replace(temporary, segment.path)
@@ -132,6 +146,12 @@ class SegmentQueue:
             identity = json.dumps([camera, modality, start.isoformat(), digest.hexdigest()])
             key = hashlib.sha256(identity.encode()).hexdigest()
             segment = self._new_segment(key, camera, modality, start, source.suffix.lower(), None)
+            try:
+                import av
+                with av.open(str(source)) as video:
+                    duration = (video.duration or 0) / av.time_base
+            except (ImportError, ValueError, OSError):
+                duration = 0
             with self.registration_lock(key), self._db() as db:
                 # An explicit re-import can restore a video after its original retention window.
                 from .retention import forget_progress
@@ -147,6 +167,10 @@ class SegmentQueue:
                     return existing
                 os.replace(temporary, segment.path)
                 self._insert(db, segment, "pending")
+                if 0 < duration <= 86400:
+                    end = start + timedelta(seconds=duration)
+                    db.execute("UPDATE segments SET end=?,duration=? WHERE id=?",
+                               (end.isoformat(timespec="microseconds"), duration, segment.id))
             return segment
         finally:
             temporary.unlink(missing_ok=True)
@@ -313,6 +337,20 @@ class SegmentQueue:
             worker = db.execute("SELECT state,detail,updated_at FROM worker_status WHERE slot=1").fetchone()
         counts["worker"] = dict(worker) if worker else {"state": "idle", "detail": "", "updated_at": None}
         return counts
+
+    def recording_windows(self, scope, modality):
+        """Only unpublished segments need queue evidence. Never extend a dead recorder to now."""
+        with self._db() as db:
+            active = [r[0] for r in db.execute("SELECT DISTINCT camera FROM segments WHERE state='recording'")]
+        for camera in active:
+            try:
+                with self.recorder_lock(camera):
+                    pass  # Acquiring an abandoned lease reconciles its incomplete segments.
+            except QueueBusy:
+                continue
+        with self._db() as db:
+            yield from db.execute("""SELECT camera,start,end,state,error FROM segments
+                WHERE state!='completed' AND (?='all' OR modality!=?) ORDER BY start""", (scope, modality))
 
     def status(self):
         with self._db() as db:

@@ -54,9 +54,11 @@ def _packets(source, stream):
 
 
 class _SegmentWriter:
-    def __init__(self, queue, camera, modality, wall_start, session, stream, first_pts):
+    def __init__(self, queue, camera, modality, wall_start, session, stream, first_pts, job_id=None):
         self.queue = queue
-        self.segment = queue.begin_recording(camera, modality, wall_start, session)
+        self.segment = queue.begin_recording(camera, modality, wall_start, session, job_id)
+        self.duration = 0.0
+        self.frame_interval = 1 / float(stream.average_rate or 25)
         self.temporary = self.segment.path.with_suffix(".mkv.part")
         self.first_pts = first_pts
         self.count = 0
@@ -75,6 +77,9 @@ class _SegmentWriter:
         packet.pts -= origin
         if packet.dts is not None:
             packet.dts -= origin
+        interval = float((packet.duration or 0) * packet.time_base)
+        self.duration = max(self.duration, float(packet.pts * packet.time_base) +
+                            (interval if interval > 0 else self.frame_interval))
         packet.stream = self.stream
         try:
             self.container.mux(packet)
@@ -101,7 +106,7 @@ class _SegmentWriter:
         try:
             self.container.close()
             self.container = None
-            self.queue.publish(self.segment, self.temporary)
+            self.queue.publish(self.segment, self.temporary, self.duration)
         except (av.error.FFmpegError, OSError, ValueError):
             self.abort()
             raise RecordingError("完成本地录像失败，已停止采集。") from None
@@ -147,7 +152,7 @@ def _record_session(url, queue, camera, modality, segment_seconds, min_free_byte
                         writer.finish()
                     writer = _SegmentWriter(queue, camera, modality,
                                             anchor_time + timedelta(seconds=float(pts - anchor_pts)),
-                                            session, stream, pts)
+                                            session, stream, pts, job.id)
                     last_key_pts = pts
                 writer.write(packet)
                 job.received()
@@ -194,3 +199,5 @@ def record_camera(config, queue, camera, modality, *, segment_seconds=10.0,
                 if failures >= 4:
                     raise RecordingError("摄像头连续连接中断，已保留完成的录像段。") from None
                 event.wait(max(0, min(2 ** (failures - 1), end - time.monotonic())))
+        if event.is_set():
+            job.stop_seen = True

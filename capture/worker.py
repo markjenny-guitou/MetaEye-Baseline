@@ -47,14 +47,17 @@ def process_segment(queue, workspace, indexer, segment):
         result = db.execute("""SELECT b.id,b.tracks FROM managed_recordings m
             JOIN bundles b ON b.id=m.bundle WHERE m.recording=?""", (segment.id,)).fetchone()
     if result is None:
+        frames = None
         if not package.is_file():
             with report_detector(queue, segment, indexer.detector):
                 indexer.build(segment.path, package, camera=segment.camera, modality=segment.modality,
                               start=segment.start, recording_id=segment.id)
+                frames = getattr(indexer, "decoded", {}).get("frames")
         with ZipFile(package) as archive:
             manifest = Bundle.model_validate_json(archive.read("manifest.json"))
         if manifest.recording_id != segment.id or manifest.version != 3:
             raise ValueError("暂存检测结果与本机录像不一致。")
+        queue.set_length(segment, manifest.duration, frames)
         refs = (ref for track in manifest.tracks for ref in (track.sample_frames or [track.frame]))
         files = archive_frames(workspace, segment.id, refs, segment.path)
         with package.open("rb") as source:

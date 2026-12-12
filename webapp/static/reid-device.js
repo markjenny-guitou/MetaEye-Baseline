@@ -68,6 +68,7 @@ window.MetaEyeDevice = (() => {
         runtime.textContent = (modes[info.device] || info.device) + (info.reason ? ' · 查看原因' : '');
         status.textContent = format(info);
         save.disabled = saving || saved === selected;
+        pending.sha = info.model_sha256;
         return info;
       }
       return null;
@@ -100,6 +101,7 @@ window.MetaEyeDevice = (() => {
       try { await initialize(); } catch (error) { field(view, 'device-info').textContent = error.message; return; }
       current = chosen;
       checks.clear();
+      delete field('tr', 'model').dataset.probed;
       for (const other of ['search', 'tr']) {
         field(other, 'device').value = current;
         field(other, 'device-save').disabled = true;
@@ -130,5 +132,21 @@ window.MetaEyeDevice = (() => {
     });
   }
 
-  return {requestDevice, show, format};
+  function galleryVersion() {
+    const view = 'tr';
+    const select = field(view, 'model');
+    if (!select.options.length) {
+      const entry = state.status?.models.find(item => item.trajectory_ready);
+      if (entry) select.add(new Option(entry.name, entry.id));
+    }
+    const check = checks.get(view);
+    const model = field(view, 'model').value;
+    if (model && !check && select.dataset.probed !== model + '/' + current) {
+      select.dataset.probed = model + '/' + current;
+      show(view);
+    }
+    if (model && check?.key === model + '/' + current) return check.sha || '';
+    return '';
+  }
+  return {requestDevice, show, format, resolve, galleryVersion};
 })();

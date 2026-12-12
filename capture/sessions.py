@@ -20,22 +20,37 @@ class RecordingSessions:
         self.queue = queue
         self.path = queue.root / "sessions.sqlite"
         with self._db() as db:
-            ready = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='detector_status'"
+            ready = "SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_history'"
             if db.execute(ready).fetchone():
                 return
             db.execute("BEGIN IMMEDIATE")
             if db.execute(ready).fetchone():
                 return
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'").fetchone():
-                backup_before_migration(self.path, "detector-status")
+                backup_before_migration(self.path, "session-history")
             db.execute("""CREATE TABLE IF NOT EXISTS sessions (
                 camera TEXT PRIMARY KEY, id TEXT NOT NULL, origin TEXT NOT NULL, mode TEXT NOT NULL,
                 state TEXT NOT NULL, started_at TEXT NOT NULL, planned_end TEXT, last_frame_at TEXT,
                 ended_at TEXT, stop_requested INTEGER NOT NULL DEFAULT 0, detail TEXT NOT NULL DEFAULT ''
             )""")
-            db.execute("""CREATE TABLE detector_status (
+            db.execute("""CREATE TABLE IF NOT EXISTS detector_status (
                 camera TEXT PRIMARY KEY, segment TEXT NOT NULL, device TEXT NOT NULL,
                 reason TEXT NOT NULL, updated_at TEXT NOT NULL)""")
+
+            db.execute("CREATE TABLE session_history AS SELECT * FROM sessions")
+            db.execute("CREATE UNIQUE INDEX history_id ON session_history(id)")
+            db.execute("CREATE INDEX history_camera ON session_history(camera,started_at DESC)")
+            for event in ("INSERT", "UPDATE"):
+                db.execute(f"""CREATE TRIGGER history_{event} AFTER {event} ON sessions BEGIN
+                    INSERT OR REPLACE INTO session_history SELECT * FROM sessions WHERE id=NEW.id;
+                END""")
+
+    def history(self, camera, page):
+        self.status(camera)
+        with self._db() as db:
+            rows = db.execute("""SELECT * FROM session_history WHERE camera=?
+                ORDER BY started_at DESC,id LIMIT 11 OFFSET ?""", (camera, (page - 1) * 10)).fetchall()
+        return {"items": [dict(r) for r in rows[:10]], "more": len(rows) > 10}
 
     @contextmanager
     def _db(self):
@@ -50,6 +65,9 @@ class RecordingSessions:
             job = RecordingSession(self, camera, job_id or uuid4().hex)
             start = utcnow()
             with self._db() as db:
+                db.execute("""UPDATE sessions SET state='interrupted',ended_at=?,detail=?
+                              WHERE camera=? AND ended_at IS NULL""",
+                           (start.isoformat(), "上次进程中断，结束时间为发现中断的时间。", camera))
                 db.execute("""INSERT OR REPLACE INTO sessions(camera,id,origin,mode,state,started_at)
                               VALUES (?,?,?,?,'preparing',?)""",
                            (camera, job.id, origin, mode or ("continuous" if seconds is None else "timed"),
@@ -70,7 +88,7 @@ class RecordingSessions:
                 job.finish("failed", detail)
                 raise
             else:
-                job.finish("stopped", "已停止采集。")
+                job.finish("stopped", "操作员已停止采集。" if job.stop_seen or seconds is None else "已到设定录制时长。")
 
     def status(self, camera):
         capture_metadata(camera, "visible", utcnow())

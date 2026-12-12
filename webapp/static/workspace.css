@@ -107,3 +107,16 @@
   #record-actions .button { min-width: 0; }
   #collection-state { font-size: 13px; }
 }
+
+.record-window { margin: 0 0 16px; padding: 12px 16px; border: 1px solid #dce4ea; border-radius: 12px; background: #fff; font-size: 13px; }
+.record-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+#tr-bars .record-toolbar { margin: 8px 0; }
+.record-line { flex: 1 1 140px; display: flex; gap: 2px; overflow: auto; border-radius: 4px; }
+.record-line button { flex: 1 0 9px; min-width: 9px; min-height: 18px; padding: 0; background: #dce3e9; border: 0; cursor: pointer; }
+.record-line button:hover, .record-line button:focus-visible { outline: 2px solid #23394a; outline-offset: -2px; }
+.record-line [data-kind="ready"] { background: #18836c; }
+.record-line [data-kind="recording"] { background: #4485d4; }
+.record-line :is([data-kind="failed"],[data-kind="incomplete"]) { background: #bf493e; }
+.record-line :is([data-kind="version"],[data-kind="features"],[data-kind="processing"],[data-kind="pending"],[data-kind="partial"]) { background: #da922b; }
+.record-line :is([data-kind="empty"],[data-kind="expired"]) { background: #92a4b5; }
+#tr-stale { background: #fff5db; padding: 8px 12px; border-radius: 8px; }

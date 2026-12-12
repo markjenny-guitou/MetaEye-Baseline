@@ -5,7 +5,8 @@ let cameraGalleryTimer;
 let resumeCameraGallery;
 
 function featureLabel(track) {
-  return track.feature_status === 'ready' ? '可检索' : '待提取特征';
+  return {ready: '当前版本可检索', version: '需补算当前版本', pending: '待提取特征',
+    unchecked: '已有特征 · 版本未核对'}[track.feature_status] || '版本未核对';
 }
 
 function showCameraTrack(track) {
@@ -129,6 +130,7 @@ function refreshCameraGallery(version) {
   let running = false;
   const onPage = () => version === state.galleryRequest && !$('page-gallery').hidden && !document.hidden;
   const read = (page, size) => api('/api/trajectory/gallery?' + new URLSearchParams({
+    ...(window.MetaEyeDevice.galleryVersion() ? {sha: window.MetaEyeDevice.galleryVersion()} : {}),
     modality: $('camera-gallery-modality').value, order: 'recent', page, page_size: size,
   }));
   const latest = $('camera-feed-latest');
@@ -163,7 +165,8 @@ function refreshCameraGallery(version) {
       let data = firstRead ? await read(state.galleryPage, 24) : await read(1, 1);
       if (!onPage()) return;
       const live = state.galleryPage === 1;
-      const featuresChanged = !firstRead && data.summary.feature_revision !== visiblePage.summary.feature_revision;
+      const featuresChanged = !firstRead && (data.summary.feature_revision !== visiblePage.summary.feature_revision ||
+        data.summary.version !== visiblePage.summary.version);
       const changed = firstRead || data.total !== visiblePage.total ||
         data.items[0]?.id !== visiblePage.items[0]?.id ||
         (!data.total && data.summary.recordings !== visiblePage.summary.recordings);
@@ -234,7 +237,8 @@ function refreshRecentCamera() {
   async function read() {
     if (!active()) return;
     try {
-      const data = await api('/api/trajectory/gallery?modality=all&order=recent&page_size=5');
+      const sha = window.MetaEyeDevice.galleryVersion();
+      const data = await api('/api/trajectory/gallery?modality=all&order=recent&page_size=5' + (sha ? '&sha=' + sha : ''));
       if (!active()) return;
       const grid = $('recent-grid');
       updateCameraText('recent-count', '累计 ' + data.summary.ingested.toLocaleString() + ' 张');

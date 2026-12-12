@@ -15,7 +15,17 @@ window.MetaEyeTrajectory = (() => {
   let imageRevision = 0;
   let queryRevision = 0;
 
+  const reasons = {
+    ready: '可检索', absent: '无录像记录', empty: '已处理，未生成行人图', recording: '正在录制',
+    pending: '等待建库', processing: '正在建库', failed: '建库失败', incomplete: '录像中断',
+    features: '待提取特征', version: '模型版本不匹配', unchecked: '版本未核对',
+    expired: '资料已过期', partial: '部分行人图已过期', unknown: '录像时长未知',
+  };
+  let windowRequest = 0;
+  let lastQuery = null;
+
   function resetResult() {
+    el('tr-stale').hidden = true;
     queryRevision += 1;
     current = selectedTrack = null;
     el('tr-history').value = '';
@@ -41,6 +51,7 @@ window.MetaEyeTrajectory = (() => {
       el('tr-inherited-img').removeAttribute('src');
     }
     el('tr-modality').disabled = Boolean(item);
+    if (initialized && !el('page-trajectory').hidden) showWindow();
     el('tr-photo').required = !item;
     el('tr-inherited').hidden = !item;
   }
@@ -206,7 +217,9 @@ window.MetaEyeTrajectory = (() => {
   }
 
   function uploadList(item) {
-    return names(item.camera) + ' · ' + format(item.start) + ' 至 ' + format(item.end) + ' · ' + item.tracks + ' 段';
+    const count = item.images > item.tracks ? '原有 ' + item.images + ' 张，保留 ' + item.tracks + ' 张（其余已过期）' :
+      item.tracks ? item.tracks + ' 张行人图' : '未生成行人图';
+    return names(item.camera) + ' · ' + format(item.start) + ' 至 ' + format(item.end) + ' · ' + count;
   }
 
   let inventoryRequest = 0;
@@ -251,6 +264,124 @@ window.MetaEyeTrajectory = (() => {
     el('tr-recording-pages').append(pager(data.bundle_page, data.bundle_total, data.bundle_size, '录像', load));
   }
 
+  let selectedRange;
+  function range() {
+    if (el('tr-window').value === 'recent') return recentWindow().map(d => d.toISOString());
+    return selectedRange || ['tr-start', 'tr-end'].map(id => new Date(el(id).value).toISOString());
+  }
+
+  function selectRange(start, end) {
+    resetResult();
+    fillWindow(start, end);
+  }
+
+  function fillWindow(start, end) {
+    el('tr-window').value = 'custom';
+    updateWindow();
+    selectedRange = [start, end];
+    el('tr-start').value = localInput(start);
+    el('tr-end').value = localInput(Math.ceil(new Date(end).getTime() / 1000) * 1000);
+    showWindow();
+  }
+
+  function drawWindow(data, start, end) {
+    const target = data.latest || data.last_recorded;
+    const latest = el('tr-latest');
+    latest.hidden = !target;
+    if (target) {
+      latest.textContent = (data.latest ? '最近可查' : '最近录像') + ' · ' +
+        (data.latest_start ? format(data.latest_start) + ' 至 ' : '') + format(target) + ' ↗';
+      latest.onclick = () => selectRange(data.latest_start || new Date(new Date(target) - 600000).toISOString(), target);
+    }
+    el('tr-range').textContent = format(start) + ' — ' + format(end);
+    const bars = el('tr-bars');
+    const note = el('tr-interval');
+    bars.replaceChildren();
+    const labels = new Set();
+    const lines = new Map();
+    for (const item of data.intervals) {
+      if (!lines.has(item.camera)) {
+        const row = element('div', null, 'record-toolbar');
+        const line = element('div', null, 'record-line');
+        row.append(element('span', names(item.camera)), line);
+        lines.set(item.camera, line);
+        bars.append(row);
+      }
+      const label = reasons[item.state];
+      labels.add(label);
+      const button = element('button');
+      button.type = 'button';
+      button.dataset.kind = item.state;
+      button.title = names(item.camera) + ' · ' + label + ' · ' + format(item.start) + ' — ' + format(item.end);
+      button.setAttribute('aria-label', button.title);
+      button.style.flexGrow = Math.max(1, new Date(item.end) - new Date(item.start));
+      button.onclick = () => {
+        if (['ready', 'partial'].includes(item.state)) selectRange(item.start, item.end);
+        else note.textContent = button.title + (item.detail ? ' · ' + item.detail : '');
+      };
+      lines.get(item.camera).append(button);
+    }
+    note.textContent = (labels.size ? [...labels].join(' · ') : '没有符合搜索范围的机位') +
+      (data.total > data.intervals.length ? ' · 仅显示前 300 段，请缩短时段' : '');
+  }
+
+  async function showWindow() {
+    const request = ++windowRequest;
+    el('tr-latest').hidden = true;
+    el('tr-bars').replaceChildren();
+    el('tr-interval').textContent = '';
+    el('tr-range').textContent = '读取录像时段…';
+    try {
+      const [start, end] = range();
+      const params = new URLSearchParams({start, end, scope: el('tr-scope').value, modality: el('tr-modality').value});
+      const info = await window.MetaEyeDevice.resolve('tr').catch(() => null);
+      if (request !== windowRequest) return;
+      if (info) params.set('sha', info.model_sha256);
+      const data = await api(base + '/timeline?' + params);
+      if (request === windowRequest) {
+        drawWindow(data, start, end);
+        if (info && setup.bundle_total) {
+          el('tr-overview').textContent = '已入库 ' + setup.bundle_total + ' 段录像' +
+            (data.latest ? '' : ' · 当前模型与搜索范围暂无可查行人图');
+        } else if (!info && setup.models.length) {
+          el('tr-overview').textContent = '未核对模型版本，请查看推理设备。';
+        }
+      }
+    } catch (error) {
+      if (request === windowRequest) el('tr-range').textContent = error.message;
+    }
+  }
+
+  async function repeatQuery() {
+    const source = current;
+    const button = el('tr-again');
+    button.disabled = true;
+    try {
+      const image = await fetch(base + '/queries/' + source.id + '/image');
+      if (!image.ok) throw new Error('原查询图不可用，请重新上传。');
+      const data = new FormData();
+      data.set('file', await image.blob(), 'query.jpg');
+      for (const key of ['model', 'modality', 'threshold', 'scope', 'start', 'end']) data.set(key, source[key]);
+      if (lastQuery?.id === source.id && lastQuery.recent) {
+        const [start, end] = recentWindow();
+        data.set('start', start.toISOString());
+        data.set('end', end.toISOString());
+      }
+      data.set('device', source.runtime?.requested || 'auto');
+      if (current !== source) return;
+      message('正在重新查询…');
+      const result = await api(base + '/search', {method: 'POST', body: data});
+      if (current !== source) return;
+      if (lastQuery?.id === source.id) lastQuery.id = result.id;
+      showWindow();
+      message('');
+      render(result);
+      await history();
+      if (current === result) el('tr-history').value = result.id;
+    } catch (error) { message(error.message, true); }
+    finally { button.disabled = false; }
+  }
+
   async function refresh(reloadMap = false) {
     setup = await api(base + '/setup');
     options('tr-model', setup.models.map((model) => [model.id, model.name + ' · ' + model.stage]), '选择检索模型');
@@ -274,6 +405,8 @@ window.MetaEyeTrajectory = (() => {
       overview = '可查录像 ' + setup.searchable_total + ' 段' + (setup.models.length > 1 ? '（全部就绪模型）' : '');
     } else overview = '已入库录像 ' + setup.bundle_total + ' 段';
     el('tr-overview').textContent = overview;
+    if (current) el('tr-stale').hidden = false;
+    showWindow();
   }
 
   async function history() {
@@ -372,6 +505,7 @@ window.MetaEyeTrajectory = (() => {
   }
 
   function render(result, selected = result.candidates[0]?.id) {
+    if (current?.id !== result.id) el('tr-stale').hidden = true;
     current = result;
     selectedTrack = selected;
     el('tr-query-preview').hidden = false;
@@ -393,17 +527,19 @@ window.MetaEyeTrajectory = (() => {
     }
     if (result.gap_count) {
       const coverage = element('details');
-      coverage.open = result.gap_page > 1;
-      coverage.append(element('summary', '存在 ' + result.gap_count + ' 个未建库时段'));
+      coverage.open = result.gap_page > 1 || !result.coverage_count;
+      coverage.append(element('summary', '时段说明 · ' + result.gap_count + ' 处'));
       const list = element('ul', null, 'tr-index-list');
       list.append(...result.gaps.map((gap) => element('li', names(gap.camera) + ' · ' +
-        format(gap.start) + ' 至 ' + format(gap.end))));
+        format(gap.start) + ' 至 ' + format(gap.end) + ' · ' + (reasons[gap.state] || '旧查询未记录原因'))));
       coverage.append(list);
       if (result.gap_count > result.page_size) coverage.append(pager(result.gap_page, result.gap_count,
         result.page_size, '缺口', page => changePage(result, {gap_page: page})));
       panel.append(coverage);
     }
-    if (!result.coverage_count) panel.append(element('p', '当前时段和模态中没有匹配此模型版本的索引。可在下方核对录像版本，再选择对应设备或用原图重算索引。', 'muted'));
+    if (!result.coverage_count && !result.gap_count) {
+      panel.append(element('p', '没有符合所选模态的机位，请检查搜索范围。', 'muted'));
+    }
 
     if (result.route.length) {
       const timeline = element('ol', null, 'tr-timeline');
@@ -493,6 +629,35 @@ window.MetaEyeTrajectory = (() => {
     });
   }
 
+  let taskTimer;
+  async function recovery(action) {
+    clearTimeout(taskTimer);
+    const panel = el('tr-recovery');
+    const buttons = panel.querySelectorAll('button');
+    const status = el('tr-task');
+    buttons.forEach(button => button.disabled = true);
+    let running = false;
+    try {
+      const body = {action};
+      if (action === 'reindex') {
+        const info = await window.MetaEyeDevice.resolve('tr');
+        if (!info) throw new Error('请先选择检索模型。');
+        Object.assign(body, {model: el('tr-model').value, device: info.requested, sha: info.model_sha256});
+      }
+      const task = await api('/api/collection/recovery', action ?
+        {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {});
+      status.textContent = task.detail;
+      running = task.state === 'running';
+      if (running) {
+        panel.open = true;
+        taskTimer = setTimeout(() => recovery(), 2500);
+      } else if (task.state !== 'idle' && panel.open) {
+        await Promise.all([captureStatus(), refresh()]);
+      }
+    } catch (error) { status.textContent = error.message; }
+    finally { buttons.forEach(button => button.disabled = running); }
+  }
+
   async function captureStatus() {
     const data = await api(base + '/capture-status');
     const box = el('tr-capture-errors');
@@ -513,6 +678,10 @@ window.MetaEyeTrajectory = (() => {
   }
 
   function bind() {
+    for (const button of el('tr-recovery').querySelectorAll('button')) {
+      button.onclick = () => recovery(button.dataset.action);
+    }
+    el('tr-again').addEventListener('click', repeatQuery);
     const reload = el('tr-refresh');
     reload.addEventListener('click', async () => {
       reload.disabled = true;
@@ -523,22 +692,25 @@ window.MetaEyeTrajectory = (() => {
     });
     el('tr-window').addEventListener('change', updateWindow);
     for (const id of ['tr-window', 'tr-start', 'tr-end', 'tr-scope', 'tr-threshold', 'tr-model', 'tr-device', 'tr-modality']) {
-      el(id).addEventListener('change', resetResult);
+      el(id).addEventListener('change', () => {
+        if (['tr-window', 'tr-start', 'tr-end'].includes(id)) selectedRange = null;
+        resetResult();
+        showWindow();
+      });
     }
     el('tr-photo').addEventListener('change', () => {
       if (el('tr-photo').files.length || !inheritedId) { removeImageParam(); useImage(null, true); }
     });
     form('tr-search', async (data) => {
-      const [start, end] = el('tr-window').value === 'recent' ? recentWindow() :
-        [new Date(el('tr-start').value), new Date(el('tr-end').value)];
+      const [start, end] = range();
       if (inheritedId) {
         data.delete('file');
         data.set('query_id', inheritedId);
         data.set('modality', el('tr-modality').value);
       }
-      if (!(start < end)) throw new Error('结束时间必须晚于开始时间。');
-      data.set('start', start.toISOString());
-      data.set('end', end.toISOString());
+      if (!(new Date(start) < new Date(end))) throw new Error('结束时间必须晚于开始时间。');
+      data.set('start', start);
+      data.set('end', end);
       const revision = resetResult();
       try {
         message('正在检索已建库片段…');
@@ -547,7 +719,9 @@ window.MetaEyeTrajectory = (() => {
         const result = await api(base + '/search', {method: 'POST', body: data});
         if (revision !== queryRevision) return;
         message('');
+        lastQuery = {id: result.id, recent: el('tr-window').value === 'recent'};
         render(result);
+        showWindow();
         await history();
         if (revision !== queryRevision) return;
         el('tr-history').value = result.id;
@@ -589,7 +763,12 @@ window.MetaEyeTrajectory = (() => {
       event.target.value = id;
       try {
         const result = await api(base + '/queries/' + encodeURIComponent(id));
-        if (revision === queryRevision) render(result);
+        if (revision === queryRevision) {
+          fillWindow(result.start, result.end);
+          lastQuery = null;
+          render(result);
+          el('tr-stale').hidden = false;
+        }
       } catch (error) { if (revision === queryRevision) message(error.message, true); }
     });
     el('tr-map').addEventListener('click', (event) => {
@@ -608,6 +787,11 @@ window.MetaEyeTrajectory = (() => {
     new ResizeObserver(draw).observe(el('tr-map'));
   }
 
+  function maintenance() {
+    el('tr-recovery').hidden = !state.status?.local_collection;
+    if (state.status?.local_collection) recovery();
+  }
+
   async function open() {
     if (!initialized) {
       bind();
@@ -617,9 +801,10 @@ window.MetaEyeTrajectory = (() => {
       });
       updateWindow();
     }
+    maintenance();
     try { await Promise.all([restoreImage(), refresh(), history(), captureStatus()]); }
     catch (error) { message(error.message, true); }
   }
 
-  return {open, useImage};
+  return {open, useImage, maintenance};
 })();

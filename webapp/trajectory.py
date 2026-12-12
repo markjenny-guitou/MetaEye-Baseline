@@ -14,6 +14,7 @@ from pydantic import AwareDatetime, BaseModel, Field
 
 
 from metaeye.trajectory_schema import MODALITIES, FrameRef
+from .recording_window import describe
 from .model_registry import artifact_paths
 from .reid_preferences import read_preference
 from .reid_runtime import artifact_hashes
@@ -103,18 +104,33 @@ def create_router(workspace, available_models, encode=None, *, encode_with_info=
             return {"registered": False}
         return {"registered": True, **SegmentQueue(root).status()}
 
+    @router.get("/timeline")
+    def timeline(start: AwareDatetime, end: AwareDatetime, scope: Literal["all", "cross"],
+                 modality: Literal["visible", "thermal"],
+                 sha: str | None = Query(None, pattern="^[a-f0-9]{64}$")):
+        if start >= end:
+            raise HTTPException(422, "结束时间需晚于开始时间。")
+        with db() as connection:
+            connection.execute("BEGIN")
+            info = describe(connection, workspace(), utc(start), utc(end), sha, scope, modality)
+        info.pop("spans")
+        info["total"] = len(info["intervals"])
+        info["intervals"] = info["intervals"][:300]
+        return info
+
     @router.get("/gallery")
     def gallery(page: int = Query(1, ge=1, le=100_000_000), page_size: int = Query(24, ge=1, le=100),
                 modality: str = Query("all", pattern=r"^(all|visible|thermal)$"),
                 camera: str | None = Query(None, pattern=r"^[A-Za-z0-9_-]{1,32}$"),
                 start: AwareDatetime | None = None, end: AwareDatetime | None = None,
+                sha: str | None = Query(None, pattern="^[a-f0-9]{64}$"),
                 order: str = Query("appearance", pattern=r"^(appearance|recent)$")):
         if start is not None and end is not None and start >= end:
             raise HTTPException(422, "结束时间需晚于开始时间。")
         with db() as connection:
             return list_gallery(connection, page, page_size, modality, camera,
                                 utc(start) if start is not None else None, utc(end) if end is not None else None,
-                                order=order)
+                                order=order, sha=sha)
 
     @router.get("/models/{model_id}/{filename}")
     def download_model(model_id: str, filename: str):
@@ -277,12 +293,9 @@ def create_router(workspace, available_models, encode=None, *, encode_with_info=
         with db() as connection:
             stage_query(connection)
             connection.execute("BEGIN")
-            spans = connection.execute("""SELECT b.camera,b.start,b.end,b.tracks,b.feature_source
-                FROM bundle_versions b JOIN cameras c ON c.id=b.camera WHERE b.model=? AND b.start<? AND b.end>?
-                AND (?='all' OR c.modality!=?) ORDER BY b.camera,b.start""", (sha, end_utc, start_utc, scope, modality))
+            window = describe(connection, workspace(), start_utc, end_utc, sha, scope, modality)
             links = [dict(row) for row in connection.execute("SELECT * FROM links")]
-            result["cameras"] = [dict(row) for row in connection.execute(
-                "SELECT id,name FROM cameras WHERE ?='all' OR modality!=?", (scope, modality))]
+            result["cameras"] = window["cameras"]
             rows = connection.execute("""SELECT t.id,t.camera,t.start,t.end,t.offset,t.embedding,
                 c.name,c.modality,b.source_name,b.start AS recording_start,f.ref AS local_frame
                 FROM track_versions t JOIN cameras c ON c.id=t.camera LEFT JOIN local_frames f ON f.track=t.id
@@ -303,7 +316,7 @@ def create_router(workspace, available_models, encode=None, *, encode_with_info=
                         candidate["frame_index"] = json.loads(row["local_frame"])["index"]
                     yield candidate
 
-            save_query(connection, result, image, matches(), (dict(row) for row in spans), links)
+            save_query(connection, result, image, matches(), window["spans"], links, intervals=window["intervals"])
             return result_page(connection, result["id"])
 
     @router.get("/queries")

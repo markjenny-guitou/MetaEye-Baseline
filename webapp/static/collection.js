@@ -30,6 +30,34 @@ window.MetaEyeCollection = (() => {
     field('collection-mode').disabled = submitting || Boolean(activeJob?.active);
   }
 
+  let historyPage = 1;
+  let historyRequest = 0;
+  let lastSession = '';
+  async function sessions(page) {
+    const request = ++historyRequest;
+    if (!enabled || !field('session-log').open) return;
+    const list = field('session-items');
+    list.textContent = '读取中…';
+    try {
+      const data = await api('/api/collection/history?' + new URLSearchParams({camera: camera.value.trim(), page}));
+      if (request !== historyRequest) return;
+      historyPage = page;
+      list.replaceChildren(...data.items.map(job => {
+        const item = document.createElement('li');
+        item.textContent = modes[job.mode] + ' · ' + format(job.started_at) + ' — ' +
+          (job.ended_at ? format(job.ended_at) : stages[job.state]) + ' · ' + job.detail +
+          (job.last_frame_at ? '' : ' 尚未收到画面');
+        return item;
+      }));
+      if (!data.items.length) list.textContent = '暂无采集记录';
+      field('session-prev').hidden = page === 1;
+      field('session-next').hidden = !data.more;
+    } catch (error) { if (request === historyRequest) list.textContent = error.message; }
+  }
+  field('session-log').addEventListener('toggle', () => sessions(1));
+  field('session-prev').onclick = () => sessions(historyPage - 1);
+  field('session-next').onclick = () => sessions(historyPage + 1);
+
   function renderIndexing(indexing) {
     const line = field('collection-indexing');
     const parts = [];
@@ -68,6 +96,8 @@ window.MetaEyeCollection = (() => {
   function render(data) {
     activeJob = data.job;
     const job = data.job;
+    const key = [data.camera, job?.id, job?.state, Boolean(job?.last_frame_at)].join('/');
+    if (lastSession !== key) { lastSession = key; sessions(1); }
     const ids = data.cameras.join(',');
     if (ids !== cameraList) {
       cameraList = ids;
@@ -129,6 +159,8 @@ window.MetaEyeCollection = (() => {
   function show(onDevicePage) {
     clearTimeout(timer);
     const version = ++generation;
+    historyRequest++;
+    field('session-log').open = false;
     enabled = Boolean(onDevicePage && field('camera-type').value === 'network');
     field('collection-controls').hidden = !enabled;
     field('record-status').hidden = !enabled;

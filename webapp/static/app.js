@@ -83,6 +83,7 @@ function modelOption(model) {
 
 async function loadStatus() {
   state.status = await api('/api/status');
+  if (location.hash === '#trajectory') window.MetaEyeTrajectory.maintenance();
   window.MetaEyeCollection?.show(location.hash === '#devices' && state.status.local_collection);
   if (location.hash === '#devices') window.MetaEyeRetention.open();
   const gallery = state.status.public_gallery;

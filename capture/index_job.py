@@ -19,6 +19,8 @@ def run_worker(queue, workspace, args, attempt, *, drain=False, producer_done=No
         indexer = load_indexer(args)
         if fallback_reason:
             indexer.detector.fallback_reason = fallback_reason
+        if getattr(args, "retry_failed", False):
+            queue.retry_failed()
         queue.worker_ready(attempt)
         return consume(queue, workspace, indexer, drain=drain, producer_done=producer_done, worker_owned=True)
 

@@ -1,4 +1,5 @@
 """Add missing ReID versions while preserving one gallery entry per detection."""
+from contextlib import nullcontext
 from pathlib import Path
 
 import numpy as np
@@ -74,11 +75,11 @@ def _add_features(workspace, bundle, encoder, segment):
     return True
 
 
-def reindex_missing(queue, workspace, encoder):
+def reindex_missing(queue, workspace, encoder, *, worker_owned=False):
     model = encoder.metadata["model_sha256"]
-    with queue.worker_lock():
+    with (nullcontext() if worker_owned else queue.worker_lock()):
         with trajectory_db(workspace) as db:
-            missing = db.execute("""SELECT id FROM bundles b WHERE model IS NOT ? AND NOT EXISTS
+            missing = db.execute("""SELECT id FROM bundles b WHERE tracks>0 AND model IS NOT ? AND NOT EXISTS
                 (SELECT 1 FROM reid_bundles v WHERE v.bundle=b.id AND v.model=?) ORDER BY start,id""",
                                  (model, model)).fetchall()
         completed = 0

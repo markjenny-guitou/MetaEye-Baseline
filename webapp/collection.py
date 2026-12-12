@@ -3,7 +3,7 @@ import json
 import os
 import subprocess
 import sys
-from threading import Thread
+from threading import Lock, Thread
 import time
 from typing import Literal
 from uuid import uuid4
@@ -85,8 +85,67 @@ def start_job(workspace, spec):
     raise HTTPException(503, "采集进程启动超时，请检查本机运行环境。")
 
 
+class Recovery(BaseModel):
+    action: Literal["retry", "drain", "reindex"]
+    model: str | None = Field(None, max_length=128)
+    device: Literal["auto", "cpu", "gpu"] = "auto"
+    sha: str | None = Field(None, pattern="^[0-9a-f]{64}$")
+
+
 def create_router(workspace):
     router = APIRouter(prefix="/api/collection")
+
+    lock = Lock()
+    task = {"state": "idle", "detail": ""}
+
+    @router.get("/history")
+    def history(camera: str = Query(pattern=CAMERA_ID), page: int = Query(1, ge=1, le=1000000)):
+        return RecordingSessions(SegmentQueue(workspace() / "capture")).history(camera, page)
+
+    @router.get("/recovery")
+    def recovery():
+        with lock:
+            return task.copy()
+
+    @router.post("/recovery")
+    def recover(body: Recovery):
+        root = workspace()
+        if body.action == "reindex":
+            if not body.sha or not any(m["id"] == body.model and m["trajectory_ready"] for m in models()):
+                raise HTTPException(422, "请选择可用的轨迹模型。")
+            args = ["reindex", "--model=" + body.model, "--reid-device=" + body.device, "--expected-sha=" + body.sha]
+        else:
+            args = ["worker", "--drain"]
+            if body.action == "retry":
+                args.append("--retry-failed")
+
+        def monitor(process):
+            # Keep only the last diagnostic even when draining a long queue.
+            detail = ""
+            with process.stderr as stream:
+                for line in stream:
+                    detail = line.decode("utf-8", errors="replace").strip()[:300] or detail
+            process.wait()
+            with lock:
+                task.update(state="failed" if process.returncode else "done",
+                            detail=(detail or "请查看录像队列和建库环境。")
+                            if process.returncode else "任务完成，已刷新录像状态。")
+
+        with lock:
+            if task["state"] == "running":
+                raise HTTPException(409, "已有补建任务正在执行。")
+            python = os.getenv("METAEYE_CAPTURE_PYTHON") or sys.executable
+            launch = "import runpy,sys;sys.path.insert(0,sys.argv.pop(1));runpy.run_module('capture',run_name='__main__')"
+            try:
+                process = subprocess.Popen([python, "-c", launch, str(ROOT), *args], cwd=ROOT,
+                    env=os.environ | {"METAEYE_WEB_STATE": str(root), "PYTHONIOENCODING": "utf-8"},
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            except OSError:
+                raise HTTPException(503, "无法启动采集解释器，请检查本机采集环境。") from None
+            task.update(state="running", detail="正在补建，请稍候…")
+            Thread(target=monitor, args=(process,), daemon=True).start()
+            return task.copy()
 
     @router.get("/settings")
     def settings():

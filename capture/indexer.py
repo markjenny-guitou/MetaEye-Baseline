@@ -94,7 +94,7 @@ class ShortTrackTracker:
         return expired
 
 
-def extract(video, detector, fps, finish):
+def extract(video, detector, fps, finish, *, metadata=None):
     """Decode in display order. Send completed tracks downstream before decoding more."""
     sample_interval = 1 / fps
     first_time, last_time, next_sample = None, 0.0, 0.0
@@ -126,6 +126,8 @@ def extract(video, detector, fps, finish):
         if next_sample == 0:
             raise ValueError("The video is empty.")
         finish(tracker.active)
+        if metadata is not None:
+            metadata["frames"] = index + 1
         return last_time + 1 / video_fps
 
 
@@ -213,7 +215,8 @@ class VideoIndexer:
                         row["embedding"] = track_feature(self.encoder, (s.crop for s in track.samples), temporary).tolist()
                     ready.append((row, image_path))
 
-            manifest["duration"] = extract(video, self.detector, self.fps, finish)
+            self.decoded = {}
+            manifest["duration"] = extract(video, self.detector, self.fps, finish, metadata=self.decoded)
             if recording_id is None:
                 manifest["inference"] = {key: self.encoder.info[key] for key in ("backend", "device", "device_name")}
             ready.sort(key=lambda item: item[0]["start"])

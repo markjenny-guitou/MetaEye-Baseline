@@ -82,9 +82,13 @@ def compact_coverage(spans):
         yield current
 
 
-def save_coverage(db, result, spans, *, table="query_spans"):
+def save_coverage(db, result, spans, *, table="query_spans", intervals=None):
     qid = result["id"]
     result["coverage_count"] = _store_spans(db, table, qid, "coverage", compact_coverage(spans))
+    if intervals is not None:
+        gaps = (item for item in intervals if item["state"] != "ready")
+        result["gap_count"] = _store_spans(db, table, qid, "gap", gaps)
+        return
     coverage = (json.loads(row[0]) for row in db.execute(
         f"SELECT detail FROM {table} WHERE query_id=? AND kind='coverage' ORDER BY seq", (qid,)))
     gaps = _gaps(coverage, result["cameras"], datetime.fromisoformat(result["start"]),
@@ -122,7 +126,8 @@ def recording_page(db, page):
     total = db.execute("SELECT COUNT(*) FROM bundles").fetchone()[0]
     page = min(page, max(1, (total + BUNDLE_SIZE - 1) // BUNDLE_SIZE))
     rows = [dict(row) for row in db.execute(
-        "SELECT * FROM bundles ORDER BY start DESC,id DESC LIMIT ? OFFSET ?", (BUNDLE_SIZE, (page - 1) * BUNDLE_SIZE))]
+        """SELECT b.*, t.images FROM bundles b LEFT JOIN bundle_image_totals t ON t.bundle=b.id
+           ORDER BY b.start DESC,b.id DESC LIMIT ? OFFSET ?""", (BUNDLE_SIZE, (page - 1) * BUNDLE_SIZE))]
     by_id = {row["id"]: row for row in rows}
     for row in rows:
         row["versions"] = []
@@ -226,11 +231,11 @@ def stage_query(db):
     db.execute("CREATE TEMP TABLE staged_spans AS SELECT * FROM query_spans LIMIT 0")
 
 
-def save_query(db, result, image, matches, spans, links):
+def save_query(db, result, image, matches, spans, links, *, intervals=None):
     qid = result["id"]
     # Stage immutable metadata while reading the snapshot; no write lock on the gallery during scoring.
     db.executemany("INSERT INTO staged_matches VALUES(?,?,?,?,?,?,?,?,?,?)", (_match(qid, item) for item in matches))
-    save_coverage(db, result, spans, table="staged_spans")
+    save_coverage(db, result, spans, table="staged_spans", intervals=intervals)
     result["matched"] = result["retained"] = db.execute("SELECT COUNT(*) FROM staged_matches").fetchone()[0]
     db.commit()
 

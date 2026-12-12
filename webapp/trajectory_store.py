@@ -107,7 +107,7 @@ def snapshot_time(recording_start, offset):
     return datetime.fromisoformat(recording_start) + timedelta(seconds=offset)
 
 
-def list_gallery(connection, page, page_size, modality, camera, start, end, *, order="appearance"):
+def list_gallery(connection, page, page_size, modality, camera, start, end, *, order="appearance", sha=None):
     # An importer may commit while the browser is open. Read counts and cards from one snapshot.
     connection.execute("BEGIN")
     summary = dict(connection.execute("""
@@ -119,6 +119,7 @@ def list_gallery(connection, page, page_size, modality, camera, start, end, *, o
     """).fetchone())
     latest_start = connection.execute("SELECT MAX(start) FROM tracks").fetchone()[0]
     # Indexed rowid lookup detects a completed backfill even when the gallery count is unchanged.
+    summary["version"] = sha
     summary["feature_revision"] = connection.execute("SELECT COALESCE(MAX(rowid),0) FROM reid_bundles").fetchone()[0]
     summary["latest_at"] = None
     if latest_start is not None:
@@ -151,17 +152,22 @@ def list_gallery(connection, page, page_size, modality, camera, start, end, *, o
                b.start AS recording_start, t.offset, f.track IS NOT NULL AS has_local_frame,
                f.recording AS recording_id, json_extract(f.ref,'$.index') AS frame_index,
                (t.embedding IS NOT NULL OR EXISTS (
-                    SELECT 1 FROM reid_features v WHERE v.track=t.id)) AS searchable
+                    SELECT 1 FROM reid_features v WHERE v.track=t.id)) AS searchable,
+               ((b.model=? AND t.embedding IS NOT NULL) OR EXISTS (
+                    SELECT 1 FROM reid_features v WHERE v.track=t.id AND v.model=?)) AS compatible
         FROM tracks t JOIN bundles b ON b.id=t.bundle JOIN cameras c ON c.id=t.camera
         LEFT JOIN local_frames f ON f.track=t.id
         """ + where + " ORDER BY " + ordering + " LIMIT ? OFFSET ?",
-        (*params, page_size, (page - 1) * page_size))
+        (sha, sha, *params, page_size, (page - 1) * page_size))
     items = []
     for row in rows:
         item = dict(row)
         item["snapshot_at"] = utc(snapshot_time(item.pop("recording_start"), item.pop("offset")))
         item["has_local_frame"] = bool(item["has_local_frame"])
-        item["feature_status"] = "ready" if item.pop("searchable") else "pending"
+        encoded = item.pop("searchable")
+        compatible = item.pop("compatible")
+        item["feature_status"] = ("ready" if compatible else "pending" if not encoded
+                                  else "version" if sha else "unchecked")
         item["image_url"] = f"/api/trajectory/tracks/{item['id']}/image"
         items.append(item)
     return {"summary": summary, "total": total, "page": page, "page_size": page_size, "items": items}
