@@ -51,7 +51,9 @@ window.MetaEyeTrajectory = (() => {
       el('tr-inherited-img').removeAttribute('src');
     }
     el('tr-modality').disabled = Boolean(item);
-    if (initialized && !el('page-trajectory').hidden) showWindow();
+    el('tr-photo').hidden = Boolean(item);
+    el('tr-photo').labels[0].hidden = Boolean(item);
+    if (initialized && !pendingInspection && !el('page-trajectory').hidden) showWindow();
     el('tr-photo').required = !item;
     el('tr-inherited').hidden = !item;
   }
@@ -275,13 +277,13 @@ window.MetaEyeTrajectory = (() => {
     fillWindow(start, end);
   }
 
-  function fillWindow(start, end) {
+  function fillWindow(start, end, snapshot = null) {
     el('tr-window').value = 'custom';
     updateWindow();
     selectedRange = [start, end];
     el('tr-start').value = localInput(start);
     el('tr-end').value = localInput(Math.ceil(new Date(end).getTime() / 1000) * 1000);
-    showWindow();
+    showWindow(snapshot);
   }
 
   function drawWindow(data, start, end) {
@@ -325,7 +327,7 @@ window.MetaEyeTrajectory = (() => {
       (data.total > data.intervals.length ? ' · 仅显示前 300 段，请缩短时段' : '');
   }
 
-  async function showWindow() {
+  async function showWindow(snapshot = null) {
     const request = ++windowRequest;
     el('tr-latest').hidden = true;
     el('tr-bars').replaceChildren();
@@ -334,13 +336,16 @@ window.MetaEyeTrajectory = (() => {
     try {
       const [start, end] = range();
       const params = new URLSearchParams({start, end, scope: el('tr-scope').value, modality: el('tr-modality').value});
-      const info = await window.MetaEyeDevice.resolve('tr').catch(() => null);
+      // Opening a saved query does not require allocating an inference model.
+      const info = snapshot || await window.MetaEyeDevice.resolve('tr').catch(() => null);
       if (request !== windowRequest) return;
-      if (info) params.set('sha', info.model_sha256);
+      if (info?.model_sha256) params.set('sha', info.model_sha256);
       const data = await api(base + '/timeline?' + params);
       if (request === windowRequest) {
         drawWindow(data, start, end);
-        if (info && setup.bundle_total) {
+        if (snapshot) {
+          el('tr-overview').textContent = '当前录像覆盖 · 按原查询版本核对';
+        } else if (info && setup.bundle_total) {
           el('tr-overview').textContent = '已入库 ' + setup.bundle_total + ' 段录像' +
             (data.latest ? '' : ' · 当前模型与搜索范围暂无可查行人图');
         } else if (!info && setup.models.length) {
@@ -382,12 +387,11 @@ window.MetaEyeTrajectory = (() => {
     finally { button.disabled = false; }
   }
 
-  async function refresh(reloadMap = false) {
+  async function refresh(reloadMap = false, deferWindow = false) {
     setup = await api(base + '/setup');
     options('tr-model', setup.models.map((model) => [model.id, model.name + ' · ' + model.stage]), '选择检索模型');
     if (!el('tr-model').value && setup.models.length) el('tr-model').value = setup.models[0].id;
     modelDownloads();
-    if (!el('page-trajectory').hidden) window.MetaEyeDevice.show('tr');
     const cameras = setup.cameras.map((camera) => [camera.id, camera.name + ' · ' + camera.id]);
     options('tr-from', cameras, '请选择');
     options('tr-to', cameras, '请选择');
@@ -406,7 +410,7 @@ window.MetaEyeTrajectory = (() => {
     } else overview = '已入库录像 ' + setup.bundle_total + ' 段';
     el('tr-overview').textContent = overview;
     if (current) el('tr-stale').hidden = false;
-    showWindow();
+    if (!deferWindow) showWindow();
   }
 
   async function history() {
@@ -508,7 +512,7 @@ window.MetaEyeTrajectory = (() => {
     if (current?.id !== result.id) el('tr-stale').hidden = true;
     current = result;
     selectedTrack = selected;
-    el('tr-query-preview').hidden = false;
+    el('tr-query-preview').hidden = Boolean(inheritedId);
     el('tr-query-image').src = base + '/queries/' + result.id + '/image';
     const panel = el('tr-result');
     const summary = el('tr-result-summary');
@@ -698,6 +702,13 @@ window.MetaEyeTrajectory = (() => {
         showWindow();
       });
     }
+    el('tr-search').addEventListener('invalid', event => {
+      if (event.target.closest('#tr-advanced')) el('tr-advanced').open = true;
+    }, true);
+    el('tr-advanced').addEventListener('toggle', () => {
+      if (el('tr-advanced').open) window.MetaEyeDevice.show('tr');
+    });
+    el('tr-replace').onclick = () => { removeImageParam(); useImage(null); el('tr-photo').click(); };
     el('tr-photo').addEventListener('change', () => {
       if (el('tr-photo').files.length || !inheritedId) { removeImageParam(); useImage(null, true); }
     });
@@ -755,21 +766,18 @@ window.MetaEyeTrajectory = (() => {
       node.reset();
       message(item.duplicate ? '这段录像索引已经存在。' : '已导入 ' + item.tracks + ' 个行人片段。');
     });
-    el('tr-model').addEventListener('change', () => { modelDownloads(); window.MetaEyeDevice.show('tr'); });
-    el('tr-history').addEventListener('change', async (event) => {
+    el('tr-model').addEventListener('change', () => {
+      modelDownloads();
+      if (el('tr-model').value) {
+        el('home-model').value = el('tr-model').value;
+        window.CameraSearch.reset();
+      }
+      window.MetaEyeDevice.show('tr');
+    });
+    el('tr-history').addEventListener('change', event => {
       const id = event.target.value;
-      const revision = resetResult();
-      if (!id) return;
-      event.target.value = id;
-      try {
-        const result = await api(base + '/queries/' + encodeURIComponent(id));
-        if (revision === queryRevision) {
-          fillWindow(result.start, result.end);
-          lastQuery = null;
-          render(result);
-          el('tr-stale').hidden = false;
-        }
-      } catch (error) { if (revision === queryRevision) message(error.message, true); }
+      if (id) { removeImageParam(); useImage(null); }
+      loadSnapshot(id);
     });
     el('tr-map').addEventListener('click', (event) => {
       if (!setup.plan) return;
@@ -792,6 +800,43 @@ window.MetaEyeTrajectory = (() => {
     if (state.status?.local_collection) recovery();
   }
 
+  let pendingInspection = null;
+  function inspect(id, track, image) {
+    pendingInspection = {id, track};
+    const url = new URL(location.href);
+    if (image) url.searchParams.set('trimage', image.id);
+    else url.searchParams.delete('trimage');
+    url.hash = 'trajectory';
+    window.history.pushState(null, '', url);
+    useImage(image);
+    route();
+    window.scrollTo(0, 0);
+  }
+
+  async function loadSnapshot(id, track) {
+    const revision = resetResult();
+    if (!id) return;
+    el('tr-history').value = id;
+    try {
+      const result = await api(base + '/queries/' + encodeURIComponent(id));
+      if (revision !== queryRevision) return;
+      if (setup.models.some(entry => entry.id === result.model)) {
+        el('tr-model').value = result.model;
+        modelDownloads();
+      }
+      el('tr-scope').value = result.scope || 'all';
+      el('tr-threshold').value = result.threshold;
+      if (!inheritedId) el('tr-modality').value = result.modality;
+      fillWindow(result.start, result.end, result);
+      lastQuery = null;
+      render(result, track || undefined);
+      el('tr-stale').hidden = Boolean(inheritedId);
+      if (track && !el('page-trajectory').hidden) {
+        el('tr-result').querySelector('.tr-evidence')?.scrollIntoView({block: 'nearest'});
+      }
+    } catch (error) { if (revision === queryRevision) message(error.message, true); }
+  }
+
   async function open() {
     if (!initialized) {
       bind();
@@ -802,9 +847,17 @@ window.MetaEyeTrajectory = (() => {
       updateWindow();
     }
     maintenance();
-    try { await Promise.all([restoreImage(), refresh(), history(), captureStatus()]); }
+    const inspection = pendingInspection;
+    pendingInspection = null;
+    const revision = queryRevision;
+    try {
+      await Promise.all([restoreImage(), refresh(false, Boolean(inspection)), history(), captureStatus()]);
+      if (inspection && revision === queryRevision && !el('page-trajectory').hidden) {
+        await loadSnapshot(inspection.id, inspection.track);
+      }
+    }
     catch (error) { message(error.message, true); }
   }
 
-  return {open, useImage, maintenance};
+  return {open, useImage, maintenance, inspect, reason: key => reasons[key]};
 })();

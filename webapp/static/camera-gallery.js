@@ -47,14 +47,20 @@ function cameraTile(item, fresh) {
   tile.className = 'gallery-item camera-tile' + (fresh ? ' is-new' : '');
   tile.dataset.track = item.id;
   const image = document.createElement('img');
+  image.onload = () => image.classList.toggle('landscape', image.naturalWidth > image.naturalHeight);
   image.src = item.image_url;
   image.alt = item.camera_name + '的行人代表图';
   image.loading = 'lazy';
   const time = document.createElement('time');
   time.dateTime = item.snapshot_at;
-  time.textContent = '拍摄于 ' + formatTime(item.snapshot_at);
+  const stamp = new Date(item.snapshot_at);
+  time.textContent = stamp.toLocaleTimeString('zh-CN', {hour12: false});
+  time.title = formatTime(item.snapshot_at);
+  time.setAttribute('aria-label', '拍摄于 ' + time.title);
   const label = document.createElement('span');
-  label.textContent = item.camera_name + ' · ' + names[item.modality];
+  const date = stamp.toLocaleDateString('zh-CN');
+  label.textContent = date + ' · ' + item.camera_name;
+  label.title = label.textContent;
   const status = document.createElement('span');
   status.className = 'feature-status';
   tile.append(image, time, label, status);
@@ -83,7 +89,7 @@ function renderEmptyCameraGallery(summary, queue) {
     summary.ingested ? '当前没有保留的行人代表图' : '尚无行人代表图';
   const firstCapture = state.status?.local_collection && !summary.recordings && queue &&
     !['recording', 'pending', 'processing', 'completed', 'failed', 'incomplete', 'expired'].some(key => queue[key] > 0);
-  const action = firstCapture ? '<a class="text-button" href="#devices">前往设备接入</a>' : '';
+  const action = firstCapture ? '<a class="text-button" href="#devices">前往设备管理</a>' : '';
   const markup = `<div class="empty"><h3>${heading}</h3>${action}</div>`;
   if (grid.dataset.emptyState !== markup) {
     grid.innerHTML = markup;
@@ -101,7 +107,13 @@ function renderCameraTracks(data, previous, grid = $('gallery-grid')) {
     const tile = existing.get(item.id) || cameraTile(item, Boolean(previous));
     const status = tile.querySelector('.feature-status');
     const text = featureLabel(item);
-    if (status.textContent !== text) status.textContent = text;
+    const ready = item.feature_status === 'ready';
+    const visible = ready ? '' : text;
+    if (status.textContent !== visible) status.textContent = visible;
+    status.dataset.state = item.feature_status;
+    status.title = text;
+    status.setAttribute('aria-label', text);
+    tile.title = formatTime(item.snapshot_at) + ' · ' + item.camera_name + ' · ' + names[item.modality] + ' · ' + text;
     tile.onclick = () => showCameraTrack(item);
     if (grid.children[index] !== tile) grid.insertBefore(tile, grid.children[index] || null);
   });

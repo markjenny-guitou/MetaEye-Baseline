@@ -20,7 +20,7 @@ window.MetaEyeDevice = (() => {
   function initialize() {
     if (!initializing) initializing = api('/api/reid/preference').then(data => {
       current = saved = data.device;
-      for (const view of ['search', 'tr']) field(view, 'device').value = current;
+      for (const view of ['search', 'tr', 'home']) field(view, 'device').value = current;
     }).catch(error => {
       initializing = null;
       throw error;
@@ -36,6 +36,8 @@ window.MetaEyeDevice = (() => {
       runtime.textContent = '不可用';
       status.textContent = error.message;
       status.closest('details').open = true;
+      const advanced = status.closest('#search-advanced, #tr-advanced');
+      if (advanced) advanced.open = true;
     }
     try { await initialize(); }
     catch (error) { failure(error); throw error; }
@@ -94,7 +96,7 @@ window.MetaEyeDevice = (() => {
     return info.requested;
   }
 
-  for (const view of ['search', 'tr']) {
+  for (const view of ['search', 'tr', 'home']) {
     const select = field(view, 'device');
     select.addEventListener('change', async () => {
       const chosen = select.value;
@@ -102,7 +104,8 @@ window.MetaEyeDevice = (() => {
       current = chosen;
       checks.clear();
       delete field('tr', 'model').dataset.probed;
-      for (const other of ['search', 'tr']) {
+      delete field('home', 'model').dataset.probed;
+      for (const other of ['search', 'tr', 'home']) {
         field(other, 'device').value = current;
         field(other, 'device-save').disabled = true;
         field(other, 'runtime').textContent = '';
@@ -125,7 +128,7 @@ window.MetaEyeDevice = (() => {
       } catch (error) { toast(error.message); }
       finally {
         saving = false;
-        for (const other of ['search', 'tr']) {
+        for (const other of ['search', 'tr', 'home']) {
           field(other, 'device-save').disabled = saved === current || !checks.has(other);
         }
       }
@@ -133,7 +136,7 @@ window.MetaEyeDevice = (() => {
   }
 
   function galleryVersion() {
-    const view = 'tr';
+    const view = field('page', 'search').hidden ? 'tr' : 'home';
     const select = field(view, 'model');
     if (!select.options.length) {
       const entry = state.status?.models.find(item => item.trajectory_ready);
