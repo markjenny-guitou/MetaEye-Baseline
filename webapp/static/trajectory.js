@@ -159,6 +159,8 @@ window.MetaEyeTrajectory = (() => {
   }
 
   function map() {
+    el('tr-panel-heading').textContent = setup.plan ? '机位与路线' : '出现记录';
+    el('tr-map').hidden = !setup.plan && Boolean(current);
     const pins = el('tr-pins');
     el('tr-map-legend').hidden = !setup.plan || !current?.route_edges?.length;
     const active = current && findTrack(current, selectedTrack);
@@ -384,7 +386,11 @@ window.MetaEyeTrajectory = (() => {
         ' 个候选。重新查询可复核当前图库内的全部匹配。', 'help'));
     }
 
-    if (result.runtime) panel.append(element('p', '本次比对　' + window.MetaEyeDevice.format(result.runtime), 'help'));
+    if (result.runtime) {
+      const runtime = element('details', null, 'options');
+      runtime.append(element('summary', '本次推理详情'), element('p', window.MetaEyeDevice.format(result.runtime), 'help'));
+      panel.append(runtime);
+    }
     if (result.gap_count) {
       const coverage = element('details');
       coverage.open = result.gap_page > 1;

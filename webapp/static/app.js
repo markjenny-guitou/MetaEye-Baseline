@@ -65,6 +65,7 @@ function route() {
     else element.removeAttribute('aria-current');
   });
   if (page !== 'devices') stopCamera();
+  refreshRecentCamera();
   window.MetaEyeCollection?.show(page === 'devices' && state.status?.local_collection);
   if (page === 'search' && state.status && $('search-gallery').value !== 'camera') window.MetaEyeDevice.show('search');
   if (page === 'devices') window.MetaEyeRetention.open();
@@ -146,6 +147,9 @@ function updateContext() {
   const source = $('search-gallery').value;
   const camera = source === 'camera';
   $('image-search-settings').hidden = camera;
+  $('recent-camera').hidden = !camera;
+  $('image-results').hidden = camera;
+  refreshRecentCamera();
   $('camera-search').hidden = !camera;
   $('direction-tag').textContent = camera ? '按录像时间检索' : `${names[modality]} → ${names[target]}`;
   $('query-modality-tag').textContent = names[modality];
@@ -154,7 +158,7 @@ function updateContext() {
   $('local-gallery-links').hidden = source !== 'local';
   if (source === 'local' && state.status) {
     const counts = state.status.counts.local;
-    $('local-gallery-target').textContent = `手动图库有可见光 ${counts.visible} 张、红外 ${counts.thermal} 张。本次只检索${names[target]}图像。`;
+    $('local-gallery-target').textContent = `可见光 ${counts.visible} 张 · 红外 ${counts.thermal} 张`;
   }
 }
 
@@ -163,7 +167,7 @@ function clearResults() {
   $('review-panel').hidden = true;
   if ($('search-gallery').value === 'camera') {
     $('result-subtitle').textContent = '';
-    $('results-area').innerHTML = '<div class="empty result-empty"><p>出现时间和机位将在录像检索页显示。</p></div>';
+    $('results-area').replaceChildren();
     return;
   }
   $('result-subtitle').textContent = '';
@@ -181,6 +185,7 @@ async function setQuery(item, reset = true, uploaded = false) {
   $('query-source').hidden = false;
   $('query-label').textContent = item.label;
   $('query-detail').disabled = false;
+  $('upload-query').lastChild.textContent = '更换图片';
   const changedModality = $('query-modality').value !== item.modality;
   $('query-modality').value = item.modality;
   if (changedModality) await loadSamples(false);
@@ -196,7 +201,9 @@ async function loadSamples(selectFirst = false) {
   const payload = await api(`/api/samples?modality=${modality}`);
   if ($('query-modality').value !== modality) return;
   state.samples = payload.items;
-  $('sample-strip').innerHTML = payload.items.length ? payload.items.map((item, index) => `<button class="sample" data-id="${esc(item.id)}" aria-label="使用${names[item.modality]}公开样例 ${index + 1}" aria-pressed="${item.id === state.query?.id}"><img src="${item.url}" alt="${esc(item.label)}" loading="lazy"><span>样例 ${index + 1}</span></button>`).join('') : '<p class="muted">公开样例尚未下载，请上传图片或连接摄像头。</p>';
+  $('choose-sample').hidden = !payload.items.length;
+  $('sample-strip').closest('.sample-section').hidden = !payload.items.length;
+  $('sample-strip').innerHTML = payload.items.map((item, index) => `<button class="sample" data-id="${esc(item.id)}" aria-label="使用${names[item.modality]}公开样例 ${index + 1}" aria-pressed="${item.id === state.query?.id}"><img src="${item.url}" alt="${esc(item.label)}" loading="lazy"><span>样例 ${index + 1}</span></button>`).join('');
   $('sample-strip').querySelectorAll('button').forEach((button) => button.addEventListener('click', guarded(() => setQuery(payload.items.find((item) => item.id === button.dataset.id)))));
   if (selectFirst && payload.items.length) await setQuery(payload.items[0]);
 }
@@ -365,7 +372,7 @@ async function loadRecords() {
   $('records-content').innerHTML = '<p class="muted">正在读取本机记录…</p>';
   try {
     const {items, limit} = await api('/api/records');
-    $('record-count').textContent = limit ? `${items.length} / ${limit} 条任务记录` : `${items.length} 项真实检索任务`;
+    $('record-count').textContent = limit ? `${items.length} / ${limit} 条任务记录` : `${items.length} 条任务记录`;
     $('records-content').innerHTML = items.length ? `<div class="table-wrap"><table><thead><tr><th scope="col">任务与查询</th><th scope="col">时间</th><th scope="col">检索方向</th><th scope="col">图库与模型</th><th scope="col">人工复核</th><th scope="col">操作</th></tr></thead><tbody>${items.map(recordRow).join('')}</tbody></table></div>` : '<div class="empty result-empty"><svg class="large-icon" aria-hidden="true"><use href="#i-search"/></svg><h3>还没有检索任务</h3><a class="button quiet" href="#search">前往检索工作台</a></div>';
     $('records-content').querySelectorAll('[data-record]').forEach((button) => button.addEventListener('click', guarded(async () => {
       const record = items.find((item) => item.id === button.dataset.record);
@@ -385,7 +392,7 @@ async function loadDiagnostics() {
   try {
     const payload = await api('/api/diagnostics');
     const v = payload.verification;
-    $('diagnostics-content').innerHTML = `<article class="diagnostic-block"><div class="section-line"><h2>RAHSM 公式与软件验证</h2><span class="tag cool">${esc(v.date)} / ${esc(v.result)}</span></div><div class="diagnostic-body"><div class="verification-row"><div><b class="num">${v.rahsm_checks}</b><p>RAHSM 组件检查</p></div><div><b class="num">${v.existing_baseline_checks}</b><p>原基线检查</p></div><div><b>合成数据</b><p>数值、梯度与程序衔接验证</p></div></div><p class="diagnostic-note">验证通过不等于论文精度已复现。真实 RegDB 性能实验与作者未明确的实现细节仍需后续核对。</p></div></article>` + payload.runs.map((run) => `<article class="diagnostic-block"><div class="section-line"><h2>${esc(run.name)}</h2><span class="tag ${run.stage.includes('流程') ? 'warn' : ''}">${esc(run.stage)} / ${run.ready ? '已接入' : '待接入'}</span></div><div class="diagnostic-body">${run.metrics ? `<div class="table-wrap"><table><thead><tr><th scope="col">评测方向</th><th scope="col">Rank-1</th><th scope="col">mAP</th><th scope="col">mINP</th></tr></thead><tbody>${[['visible_to_thermal','可见光 → 红外'],['thermal_to_visible','红外 → 可见光']].map(([key,label]) => `<tr><td>${label}</td><td class="num">${percent(run.metrics[key]?.rank1)}</td><td class="num">${percent(run.metrics[key]?.mAP)}</td><td class="num">${percent(run.metrics[key]?.mINP)}</td></tr>`).join('')}</tbody></table></div><p class="diagnostic-note">${run.stage.includes('流程') ? '以上是两轮短程流程验证的实际指标，用于核查程序连通性，不代表最终模型性能。' : '指标来自该模型目录的 metrics.json，请结合配置与日志解读。'}</p>` : '<p class="muted">尚无该模型的实际评测文件。接入权重及图库特征后，可用于真实模型对照。</p>'}${run.epochs.length ? `<details class="detail-log"><summary>查看 ${run.epochs.length} 轮实际训练日志</summary><pre>${esc(JSON.stringify(run.epochs, null, 2))}</pre></details>` : ''}</div></article>`).join('') + `<article class="diagnostic-block"><div class="section-line"><h2>后续研究模块</h2><span class="tag">当前进度</span></div><div class="diagnostic-body"><div class="table-wrap"><table><thead><tr><th scope="col">研究模块</th><th scope="col">接入状态</th></tr></thead><tbody>${payload.extensions.map((extension) => `<tr><td>${esc(extension.name)}</td><td>${esc(extension.state)}</td></tr>`).join('')}</tbody></table></div></div></article>`;
+    $('diagnostics-content').innerHTML = `<article class="diagnostic-block"><div class="section-line"><h2>RAHSM 公式与软件验证</h2><span class="tag cool">${esc(v.date)} / ${esc(v.result)}</span></div><div class="diagnostic-body"><div class="verification-row"><div><b class="num">${v.rahsm_checks}</b><p>RAHSM 组件检查</p></div><div><b class="num">${v.existing_baseline_checks}</b><p>原基线检查</p></div><div><b>合成数据</b><p>数值、梯度与程序衔接验证</p></div></div><p class="diagnostic-note">合成数据仅验证程序，RegDB 精度待评测。</p></div></article>` + payload.runs.map((run) => `<article class="diagnostic-block"><div class="section-line"><h2>${esc(run.name)}</h2><span class="tag ${run.stage.includes('流程') ? 'warn' : ''}">${esc(run.stage)} / ${run.ready ? '已接入' : '待接入'}</span></div><div class="diagnostic-body">${run.metrics ? `<div class="table-wrap"><table><thead><tr><th scope="col">评测方向</th><th scope="col">Rank-1</th><th scope="col">mAP</th><th scope="col">mINP</th></tr></thead><tbody>${[['visible_to_thermal','可见光 → 红外'],['thermal_to_visible','红外 → 可见光']].map(([key,label]) => `<tr><td>${label}</td><td class="num">${percent(run.metrics[key]?.rank1)}</td><td class="num">${percent(run.metrics[key]?.mAP)}</td><td class="num">${percent(run.metrics[key]?.mINP)}</td></tr>`).join('')}</tbody></table></div><p class="diagnostic-note">${run.stage.includes('流程') ? '仅两轮流程验证，正式性能待评测。' : '指标来自该模型目录的 metrics.json，请结合配置与日志解读。'}</p>` : '<p class="muted">暂无评测数据。</p>'}${run.epochs.length ? `<details class="detail-log"><summary>查看 ${run.epochs.length} 轮实际训练日志</summary><pre>${esc(JSON.stringify(run.epochs, null, 2))}</pre></details>` : ''}</div></article>`).join('') + `<article class="diagnostic-block"><div class="section-line"><h2>后续研究模块</h2><span class="tag">当前进度</span></div><div class="diagnostic-body"><div class="table-wrap"><table><thead><tr><th scope="col">研究模块</th><th scope="col">接入状态</th></tr></thead><tbody>${payload.extensions.map((extension) => `<tr><td>${esc(extension.name)}</td><td>${esc(extension.state)}</td></tr>`).join('')}</tbody></table></div></div></article>`;
   } catch (error) { $('diagnostics-content').innerHTML = `<div class="empty"><h3>日志读取失败</h3><p>${esc(error.message)}</p></div>`; }
 }
 
@@ -460,19 +467,23 @@ function closeNetworkPreview(id) {
 }
 
 function cameraConnectionFields() {
+  function invalidStream(message) {
+    $('stream-options').open = true;
+    throw new Error(message);
+  }
   const address = $('camera-address').value.trim();
   const port = Number($('camera-port').value);
   const username = $('camera-user').value.trim();
   if (!address || !username) throw new Error('请填写摄像头 IP 和设备用户名。');
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('RTSP 端口须为 1 到 65535 的整数。');
+  if (!Number.isInteger(port) || port < 1 || port > 65535) invalidStream('RTSP 端口须为 1 到 65535 的整数。');
   const mode = $('camera-channel').value;
   if (mode === 'path') {
     const stream_path = $('camera-path').value.trim();
-    if (!stream_path.startsWith('/') || stream_path.startsWith('//')) throw new Error('请输入以单个 / 开头的设备取流路径。');
+    if (!stream_path.startsWith('/') || stream_path.startsWith('//')) invalidStream('请输入以单个 / 开头的设备取流路径。');
     return {address, port, username, stream_path};
   }
   const channel = Number(mode === 'number' ? $('camera-number').value : mode);
-  if (!Number.isSafeInteger(channel) || channel < 1) throw new Error('通道编号须为正整数。');
+  if (!Number.isSafeInteger(channel) || channel < 1) invalidStream('通道编号须为正整数。');
   return {address, port, username, channel};
 }
 
@@ -692,7 +703,7 @@ async function useCapture(gallery) {
       link.href = '?' + new URLSearchParams({gsource: 'local', gmod: item.modality, saved: item.id}) + '#gallery';
       link.hidden = false;
       $('device-message').textContent = `已保存到手动图库（${names[item.modality]}）。`;
-    } else { await setQuery(item); location.hash = 'search'; toast('行人选区已设为查询图。目标图库请按需要选择。'); }
+    } else { await setQuery(item); location.hash = 'search'; toast('已设为查询图。'); }
   } finally {
     $('capture-query').disabled = $('capture-image').hidden;
     $('capture-gallery').disabled = $('capture-image').hidden;
@@ -728,8 +739,9 @@ $('search-gallery').addEventListener('change', () => {
   if ($('search-gallery').value !== 'camera') window.MetaEyeDevice.show('search');
 });
 $('compare-model').addEventListener('change', () => { clearResults(); saveFilters(); });
-$('query-modality').addEventListener('change', guarded(async () => { state.query = null; $('query-image').hidden = true; $('query-empty').hidden = false; $('query-source').hidden = true; $('query-label').textContent = '尚未选择查询图'; $('query-detail').disabled = true; clearResults(); await loadSamples($('search-gallery').value !== 'camera'); updateContext(); modelNotice(); }));
+$('query-modality').addEventListener('change', guarded(async () => { state.query = null; $('upload-query').lastChild.textContent = '上传图片'; $('query-image').hidden = true; $('query-empty').hidden = false; $('query-source').hidden = true; $('query-label').textContent = '尚未选择查询图'; $('query-detail').disabled = true; clearResults(); await loadSamples($('search-gallery').value !== 'camera'); updateContext(); modelNotice(); }));
 $('choose-sample').addEventListener('click', () => { $('sample-strip').scrollIntoView({block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'}); $('sample-strip').querySelector('button')?.focus({preventScroll: true}); });
+$('query-empty').addEventListener('click', () => $('upload-query').click());
 $('upload-query').addEventListener('click', () => $('query-file').click());
 $('query-file').addEventListener('change', guarded(async (event) => {
   const input = event.target;

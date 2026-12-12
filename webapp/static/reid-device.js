@@ -31,12 +31,19 @@ window.MetaEyeDevice = (() => {
   async function resolve(view) {
     const status = field(view, 'device-info');
     const save = field(view, 'device-save');
+    const runtime = field(view, 'runtime');
+    function failure(error) {
+      runtime.textContent = '不可用';
+      status.textContent = error.message;
+      status.closest('details').open = true;
+    }
     try { await initialize(); }
-    catch (error) { status.textContent = error.message; throw error; }
+    catch (error) { failure(error); throw error; }
     const model = field(view, 'model').value;
     if (!model) {
       checks.delete(view);
-      status.textContent = '选择模型后可查看可用设备。';
+      runtime.textContent = '待选模型';
+      status.textContent = '请先选择模型。';
       save.disabled = true;
       return;
     }
@@ -44,6 +51,7 @@ window.MetaEyeDevice = (() => {
     const key = model + '/' + selected;
     const last = checks.get(view);
     if (last?.key === key) return last.promise;
+    runtime.textContent = '检查中…';
     status.textContent = '正在检查模型和推理设备…';
     save.disabled = true;
     const pending = {key};
@@ -57,7 +65,8 @@ window.MetaEyeDevice = (() => {
     probeQueue = request.catch(() => {});
     pending.promise = request.then(info => {
       if (info && checks.get(view) === pending) {
-        status.textContent = '已就绪　' + format(info);
+        runtime.textContent = (modes[info.device] || info.device) + (info.reason ? ' · 查看原因' : '');
+        status.textContent = format(info);
         save.disabled = saving || saved === selected;
         return info;
       }
@@ -65,7 +74,7 @@ window.MetaEyeDevice = (() => {
     }).catch(error => {
       if (checks.get(view) === pending) {
         checks.delete(view);
-        status.textContent = error.message;
+        failure(error);
       }
       throw error;
     });
@@ -94,6 +103,7 @@ window.MetaEyeDevice = (() => {
       for (const other of ['search', 'tr']) {
         field(other, 'device').value = current;
         field(other, 'device-save').disabled = true;
+        field(other, 'runtime').textContent = '';
         field(other, 'device-info').textContent = '等待检查所选设备。';
       }
       show(view);

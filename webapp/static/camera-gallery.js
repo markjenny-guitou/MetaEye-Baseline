@@ -90,8 +90,7 @@ function renderEmptyCameraGallery(summary, queue) {
   }
 }
 
-function renderCameraTracks(data, previous) {
-  const grid = $('gallery-grid');
+function renderCameraTracks(data, previous, grid = $('gallery-grid')) {
   delete grid.dataset.emptyState;
   // Only insert new tiles. Existing thumbnails and their click/focus state stay in place.
   const existing = new Map(Array.from(grid.children, node => [node.dataset.track, node]));
@@ -222,3 +221,31 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) clearTimeout(cameraGalleryTimer);
   else if (!$('page-gallery').hidden && $('gallery-source').value === 'camera') resumeCameraGallery?.();
 });
+
+
+// The search page shares gallery cards but has its own request lifecycle and filters.
+let recentTimer;
+let recentRevision = 0;
+function refreshRecentCamera() {
+  const revision = ++recentRevision;
+  clearTimeout(recentTimer);
+  const active = () => revision === recentRevision && !document.hidden &&
+    !$('page-search').hidden && !$('recent-camera').hidden && state.status;
+  async function read() {
+    if (!active()) return;
+    try {
+      const data = await api('/api/trajectory/gallery?modality=all&order=recent&page_size=5');
+      if (!active()) return;
+      const grid = $('recent-grid');
+      updateCameraText('recent-count', '累计 ' + data.summary.ingested.toLocaleString() + ' 张');
+      renderCameraTracks(data, grid.childElementCount, grid);
+      updateCameraText('recent-note', data.items.length ? '' : '暂无保留的行人图');
+    } catch {
+      if (active()) updateCameraText('recent-note', '图库暂时无法更新，正在重试');
+    } finally {
+      if (active()) recentTimer = setTimeout(read, 5000);
+    }
+  }
+  read();
+}
+document.addEventListener('visibilitychange', refreshRecentCamera);

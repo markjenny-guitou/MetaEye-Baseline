@@ -56,9 +56,11 @@ window.MetaEyeCollection = (() => {
     activeJob = null;
     const status = field('collection-state');
     if (status.textContent !== message) status.textContent = message;
+    delete status.dataset.state;
     field('collection-count').textContent = '';
     field('collection-timing').textContent = '';
     field('collection-detector').hidden = true;
+    field('collection-applied').hidden = true;
     renderIndexing(null);
     buttons(false);
   }
@@ -74,11 +76,12 @@ window.MetaEyeCollection = (() => {
     let summary = '未开始采集';
     if (job) {
       const stage = job.active && job.stop_requested && job.state !== 'draining' ? '正在停止录像' : stages[job.state];
-      summary = (job.active ? '' : '上次采集 · ') + stage + ' · ' + modes[job.mode];
-      if (job.detail && (job.state === 'failed' || job.state === 'interrupted')) summary += '。' + job.detail;
+      summary = (job.active ? '' : '上次') + stage + (job.active ? ' · ' + modes[job.mode] : '');
+      if (job.detail && (job.state === 'failed' || job.state === 'interrupted')) summary += ' · ' + job.detail.replace(/^采集任务失败，请/, '请');
       if (job.active && ['trial','continuous'].includes(job.mode)) field('collection-mode').value = job.mode;
     }
     const status = field('collection-state');
+    status.dataset.state = job?.state || 'idle';
     if (status.textContent !== summary) status.textContent = summary;
     let timing = '';
     if (job) {
@@ -94,11 +97,11 @@ window.MetaEyeCollection = (() => {
     deviceLine.hidden = !detector;
     if (detector) {
       const device = detector.device === 'cuda' ? 'GPU（CUDA）' : detector.device.toUpperCase();
-      deviceLine.textContent = '最近建库的行人检测设备　' + device + ' · ' + format(detector.updated_at) +
+      deviceLine.textContent = '最近检测　' + device + ' · ' + format(detector.updated_at) +
         (detector.reason ? '。' + detector.reason : '');
     }
-    field('collection-count').textContent = data.camera + ' 累计已入库 ' + data.images +
-      ' 张行人代表图，当前保留 ' + data.retained + ' 张';
+    field('collection-count').textContent = data.camera + ' · 累计入库 ' + data.images + ' 张' +
+      (data.retained === data.images ? '' : ' · 保留 ' + data.retained + ' 张');
     renderIndexing(data.indexing);
     window.MetaEyeCaptureSettings.renderWorker(data.last_worker_settings);
     buttons(true);
@@ -128,6 +131,8 @@ window.MetaEyeCollection = (() => {
     const version = ++generation;
     enabled = Boolean(onDevicePage && field('camera-type').value === 'network');
     field('collection-controls').hidden = !enabled;
+    field('record-status').hidden = !enabled;
+    field('record-actions').hidden = !enabled;
     if (enabled) {
       window.MetaEyeCaptureSettings.open();
       clearStatus('正在读取机位状态…');

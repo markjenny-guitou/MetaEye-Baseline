@@ -16,11 +16,11 @@ window.MetaEyeCaptureSettings = (() => {
 
   function describe() {
     const ready = models.filter(model => model.ready);
-    if (!saved.model && ready.length === 1) return '建库模型自动选择 ' + ready[0].id;
-    if (!saved.model && ready.length > 1) return '有多个就绪模型，请展开设置选择建库模型；选好前先保存行人图。';
+    if (!saved.model && ready.length === 1) return '';
+    if (!saved.model && ready.length > 1) return '请在建库设置中选择模型，选好前先存图。';
     if (!saved.model) return '等待人物比对权重，采集时先保存行人图。';
     const selected = models.find(model => model.id === saved.model);
-    return '建库模型 ' + saved.model + (selected?.ready ? '' : ' · 权重未就绪，先保存行人图');
+    return selected?.ready ? '' : '模型 ' + saved.model + ' 未就绪，先存图。';
   }
 
   function populate(data) {
@@ -80,7 +80,7 @@ window.MetaEyeCaptureSettings = (() => {
     if (!last) return;
     const time = new Date(last.updated_at).toLocaleString('zh-CN', {hour12: false});
     const model = last.loaded_model || ((last.model || '自动') + '（尚未加载）');
-    applied.textContent = '共享建库进程最近生效设置（' + time + '） · 模型 ' + model +
+    applied.textContent = '最近生效（' + time + '） · 模型 ' + model +
       ' · ' + last.fps + ' 帧/秒 · 置信度 ' + last.confidence + ' · 最小宽 ' +
       percent(last.min_width_ratio) + '%、高 ' + percent(last.min_height_ratio) + '%';
   }
