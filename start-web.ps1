@@ -1,8 +1,10 @@
-param([int]$Port = 8765)
+param(
+    [int]$Port = 8765,
+    [string]$PythonExe = (Join-Path $PSScriptRoot '.venv\Scripts\python.exe')
+)
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
-$pythonExe = Join-Path $PSScriptRoot '.venv\Scripts\python.exe'
-if (-not (Test-Path -LiteralPath $pythonExe)) { throw 'Create .venv and install project dependencies first. See README.md.' }
+if (-not (Test-Path -LiteralPath $PythonExe -PathType Leaf)) { throw 'Select an installed Python environment with -PythonExe. See README.md.' }
 $env:PYTHONUTF8 = '1'
 try {
     $existingService = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/status" -TimeoutSec 2

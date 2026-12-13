@@ -72,7 +72,7 @@ class WebWorkflowTests(unittest.TestCase):
         class FixtureEngine:
             lock = threading.Lock()
 
-            def search(self, query, entry, source, top_k):
+            def search(self, query, entry, source, top_k, device="auto"):
                 return {"model_id": entry["id"], "model_name": "测试夹具模型", "stage": "HTTP 业务验证",
                         "checkpoint_sha256": "a" * 64, "epoch": 0, "gallery_size": 1,
                         "gallery_signature": "b" * 64, "device": "fixture",
