@@ -3,10 +3,12 @@
 window.MetaEyeCollection = (() => {
   const field = id => document.getElementById(id);
   const camera = field('collection-camera');
-  const modes = {trial: '试录 10 分钟', continuous: '持续录制', timed: '定时录制'};
-  const stages = {preparing: '正在启动录像', connecting: '录像正在连接摄像头', receiving: '正在录制',
-    reconnecting: '录像连接中断，正在重连', draining: '录像已停止，采集任务正在收尾', stopped: '录像已停止',
-    interrupted: '采集进程已中断', failed: '采集失败'};
+  const modes = {trial: '试录 10 分钟', continuous: '持续', timed: '定时'};
+  const stages = {
+    preparing: '启动中…', connecting: '连接中…', receiving: '正在拍人',
+    reconnecting: '重连中…', draining: '收尾中…', stopped: '未开启',
+    interrupted: '已中断', failed: '启动失败',
+  };
   let enabled = false;
   let generation = 0;
   let timer;
@@ -15,7 +17,7 @@ window.MetaEyeCollection = (() => {
   let cameraList = '';
   const format = value => new Date(value).toLocaleString('zh-CN', {hour12: false});
 
-  try {camera.value = localStorage.getItem('metaeye.capture.camera') || camera.value;} catch {}
+  try { camera.value = localStorage.getItem('metaeye.capture.camera') || camera.value; } catch {}
 
   function note(value) {
     const node = field('collection-error');
@@ -24,10 +26,14 @@ window.MetaEyeCollection = (() => {
   }
 
   function buttons(known) {
-    field('collection-start').disabled = !known || submitting || Boolean(activeJob?.active);
-    field('collection-stop').disabled = !known || submitting || !activeJob?.active ||
-      Boolean(activeJob.stop_requested) || activeJob.state === 'draining';
-    field('collection-mode').disabled = submitting || Boolean(activeJob?.active);
+    const running = Boolean(activeJob?.active);
+    const startBtn = field('collection-start');
+    const stopBtn = field('collection-stop');
+    startBtn.hidden = running;
+    stopBtn.hidden = !running;
+    startBtn.disabled = !known || submitting || running;
+    stopBtn.disabled = !known || submitting || !running || Boolean(activeJob.stop_requested) || activeJob.state === 'draining';
+    field('collection-mode').disabled = submitting || running;
   }
 
   let historyPage = 1;
@@ -45,11 +51,11 @@ window.MetaEyeCollection = (() => {
       list.replaceChildren(...data.items.map(job => {
         const item = document.createElement('li');
         item.textContent = modes[job.mode] + ' · ' + format(job.started_at) + ' — ' +
-          (job.ended_at ? format(job.ended_at) : stages[job.state]) + ' · ' + job.detail +
-          (job.last_frame_at ? '' : ' 尚未收到画面');
+          (job.ended_at ? format(job.ended_at) : stages[job.state]) +
+          (job.detail ? ' · ' + job.detail : '');
         return item;
       }));
-      if (!data.items.length) list.textContent = '暂无采集记录';
+      if (!data.items.length) list.textContent = '暂无记录';
       field('session-prev').hidden = page === 1;
       field('session-next').hidden = !data.more;
     } catch (error) { if (request === historyRequest) list.textContent = error.message; }
@@ -63,17 +69,11 @@ window.MetaEyeCollection = (() => {
     const parts = [];
     if (indexing) {
       const {pending, processing, failed, worker} = indexing;
-      if (pending) parts.push('待建库 ' + pending + ' 段');
-      if (processing) parts.push((worker.state === 'running' ? '正在处理 ' : '已领取未完成 ') + processing + ' 段');
-      if (failed) parts.push('建库失败 ' + failed + ' 段');
-      if (parts.length) parts[0] = '本机位录像 · ' + parts[0];
-      if (worker.state === 'unavailable') {
-        parts.push('共享建库进程不可用' + (worker.detail ? '。' + worker.detail : ''));
-      } else if (worker.state === 'starting') {
-        parts.push('共享建库进程正在启动');
-      } else if (worker.state === 'idle' && (pending || processing)) {
-        parts.push('等待建库进程');
-      }
+      if (pending) parts.push('待整理 ' + pending);
+      if (processing) parts.push('整理中 ' + processing);
+      if (failed) parts.push('失败 ' + failed);
+      if (worker.state === 'unavailable') parts.push('整理服务异常' + (worker.detail ? '：' + worker.detail : ''));
+      else if (worker.state === 'starting') parts.push('整理服务启动中');
     }
     const value = parts.join(' · ');
     line.hidden = !value;
@@ -85,7 +85,10 @@ window.MetaEyeCollection = (() => {
     const status = field('collection-state');
     if (status.textContent !== message) status.textContent = message;
     delete status.dataset.state;
+    const dot = field('collection-dot');
+    if (dot) delete dot.dataset.state;
     field('collection-count').textContent = '';
+    field('collection-count').hidden = true;
     field('collection-timing').textContent = '';
     field('collection-detector').hidden = true;
     field('collection-applied').hidden = true;
@@ -103,35 +106,38 @@ window.MetaEyeCollection = (() => {
       cameraList = ids;
       field('collection-cameras').replaceChildren(...data.cameras.map(id => new Option(id, id)));
     }
-    let summary = '未开始采集';
+    let summary = '未开启';
     if (job) {
-      const stage = job.active && job.stop_requested && job.state !== 'draining' ? '正在停止录像' : stages[job.state];
-      summary = (job.active ? '' : '上次') + stage + (job.active ? ' · ' + modes[job.mode] : '');
-      if (job.detail && (job.state === 'failed' || job.state === 'interrupted')) summary += ' · ' + job.detail.replace(/^采集任务失败，请/, '请');
-      if (job.active && ['trial','continuous'].includes(job.mode)) field('collection-mode').value = job.mode;
+      const stage = job.active && job.stop_requested && job.state !== 'draining' ? '正在停止…' : stages[job.state];
+      summary = job.active ? stage : (job.state === 'failed' || job.state === 'interrupted' ? stage : '未开启');
+      if (job.detail && (job.state === 'failed' || job.state === 'interrupted')) {
+        summary += ' · ' + job.detail.replace(/^采集任务失败，请/, '请');
+      }
+      if (job.active && ['trial', 'continuous'].includes(job.mode)) field('collection-mode').value = job.mode;
     }
     const status = field('collection-state');
     status.dataset.state = job?.state || 'idle';
     if (status.textContent !== summary) status.textContent = summary;
+    const dot = field('collection-dot');
+    if (dot) dot.dataset.state = job?.active ? job.state : (job?.state === 'failed' || job?.state === 'interrupted' ? job.state : 'idle');
+
     let timing = '';
-    if (job) {
-      if (job.ended_at) timing = '结束于 ' + format(job.ended_at);
-      else if (job.planned_end) timing = '预计停止 ' + format(job.planned_end);
-      else if (job.mode === 'continuous') timing = '手动停止';
-      timing += (timing ? ' · ' : '') + '最后收到画面 ' +
-        (job.last_frame_at ? format(job.last_frame_at) : '尚未收到');
+    if (job?.active) {
+      if (job.planned_end) timing = '预计 ' + format(job.planned_end) + ' 结束';
+      if (job.last_frame_at) timing += (timing ? ' · ' : '') + '刚收到画面 ' + new Date(job.last_frame_at).toLocaleTimeString('zh-CN', {hour12: false});
     }
     field('collection-timing').textContent = timing;
+
     const detector = data.detector;
     const deviceLine = field('collection-detector');
     deviceLine.hidden = !detector;
     if (detector) {
-      const device = detector.device === 'cuda' ? 'GPU（CUDA）' : detector.device.toUpperCase();
-      deviceLine.textContent = '最近检测　' + device + ' · ' + format(detector.updated_at) +
-        (detector.reason ? '。' + detector.reason : '');
+      const device = detector.device === 'cuda' ? 'GPU' : detector.device.toUpperCase();
+      deviceLine.textContent = '检测设备 ' + device + (detector.reason ? ' · ' + detector.reason : '');
     }
-    field('collection-count').textContent = data.camera + ' · 累计入库 ' + data.images + ' 张' +
-      (data.retained === data.images ? '' : ' · 保留 ' + data.retained + ' 张');
+    const countNode = field('collection-count');
+    countNode.hidden = false;
+    countNode.textContent = data.camera + ' · 已拍 ' + data.images + ' 张';
     renderIndexing(data.indexing);
     window.MetaEyeCaptureSettings.renderWorker(data.last_worker_settings);
     buttons(true);
@@ -140,17 +146,17 @@ window.MetaEyeCollection = (() => {
   async function refresh(version) {
     const id = camera.value.trim();
     if (!/^[A-Za-z0-9_-]{1,32}$/.test(id)) {
-      clearStatus('请填写由字母、数字、下划线或短横线组成的机位编号。');
+      clearStatus('机位名只能用字母、数字或 - _');
       return;
     }
     try {
       const data = await api('/api/collection/status?camera=' + encodeURIComponent(id));
       if (version !== generation || !enabled || camera.value.trim() !== id) return;
       render(data);
-      try {localStorage.setItem('metaeye.capture.camera', id);} catch {}
+      try { localStorage.setItem('metaeye.capture.camera', id); } catch {}
     } catch (error) {
       if (version !== generation) return;
-      clearStatus('暂时无法读取采集状态。' + error.message);
+      clearStatus('读取失败：' + error.message);
     } finally {
       if (enabled && version === generation) timer = setTimeout(() => refresh(version), 2000);
     }
@@ -167,7 +173,7 @@ window.MetaEyeCollection = (() => {
     field('record-actions').hidden = !enabled;
     if (enabled) {
       window.MetaEyeCaptureSettings.open();
-      clearStatus('正在读取机位状态…');
+      clearStatus('读取中…');
       refresh(version);
     }
   }
@@ -193,13 +199,13 @@ window.MetaEyeCollection = (() => {
                    networkPreview.connection[key] === value)) {
           body.preview = networkPreview.id;
         } else {
-          throw new Error('请填入这台摄像头的密码，或先连接它的网络预览。');
+          throw new Error('请先填密码，或先点「看画面」。');
         }
-        await api('/api/collection/start', {method: 'POST', headers: {'Content-Type':'application/json'},
-          body: JSON.stringify(body)});
+        await api('/api/collection/start', {
+          method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
+        });
       } else if (job) {
-        await api('/api/collection/' + encodeURIComponent(id) + '/' + encodeURIComponent(job.id) + '/stop',
-          {method: 'POST'});
+        await api('/api/collection/' + encodeURIComponent(id) + '/' + encodeURIComponent(job.id) + '/stop', {method: 'POST'});
       }
     } catch (error) {
       if (version === generation) note(error.message);
@@ -211,7 +217,7 @@ window.MetaEyeCollection = (() => {
   }
 
   const visible = () => location.hash === '#devices' && state.status?.local_collection;
-  camera.addEventListener('input', () => {note(''); show(visible());});
+  camera.addEventListener('input', () => { note(''); show(visible()); });
   field('camera-type').addEventListener('change', () => show(visible()));
   field('collection-start').addEventListener('click', () => act(true));
   field('collection-stop').addEventListener('click', () => act(false));

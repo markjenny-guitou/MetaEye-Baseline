@@ -55,6 +55,8 @@ window.MetaEyeCaptureSettings = (() => {
     if (!dirty) return;
     form.elements.confidence.setCustomValidity(form.elements.confidence.valueAsNumber > 0 ? '' : '置信度必须大于 0。');
     if (!form.checkValidity()) {
+      const pro = document.getElementById('device-pro-options');
+      if (pro) pro.open = true;
       panel.open = true;
       form.reportValidity();
       throw new Error('请核对建库参数。');
