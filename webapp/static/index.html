@@ -3,410 +3,745 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#14181e">
-  <meta name="description" content="玄瞳 MetaEye 本地多模态行人行人检索，支持公开样例检索、摄像头截图、人工复核与记录导出。">
-  <title>玄瞳 MetaEye | 跨模态行人行人检索</title>
+  <meta name="theme-color" content="#f5f7fa">
+  <meta name="description" content="玄瞳 MetaEye：放一张照片，从监控录像里快速找人。">
+  <title>玄瞳 MetaEye</title>
   <link rel="icon" href="/static/mark.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/app.css?v=0.14.2">
-  <link rel="stylesheet" href="/static/team.css?v=0.4.1">
-  <link rel="stylesheet" href="/static/trajectory.css?v=0.5.0">
-  <link rel="stylesheet" href="/static/workspace.css?v=0.14.2">
-  <script src="/static/team.js?v=0.4.1" defer></script>
-  <script src="/static/trajectory.js?v=0.14.2" defer></script>
-  <script src="/static/camera-gallery.js?v=0.14.2" defer></script>
-  <script src="/static/reid-device.js?v=0.14.2" defer></script>
-  <script src="/static/capture-settings.js?v=0.14.2" defer></script>
-  <script src="/static/collection.js?v=0.14.2" defer></script>
-  <script src="/static/retention.js?v=0.8.0" defer></script>
-  <script src="/static/camera-search.js?v=0.14.2" defer></script>
-  <script src="/static/app.js?v=0.14.2" defer></script>
+  <link rel="stylesheet" href="/static/app.css?v=1.0.3">
+  <link rel="stylesheet" href="/static/team.css?v=1.0.3">
+  <link rel="stylesheet" href="/static/trajectory.css?v=1.0.3">
+  <link rel="stylesheet" href="/static/workspace.css?v=1.0.3">
+  <script src="/static/team.js?v=1.0.3" defer></script>
+  <script src="/static/trajectory.js?v=1.0.3" defer></script>
+  <script src="/static/camera-gallery.js?v=1.0.3" defer></script>
+  <script src="/static/reid-device.js?v=1.0.3" defer></script>
+  <script src="/static/capture-settings.js?v=1.0.3" defer></script>
+  <script src="/static/collection.js?v=1.0.3" defer></script>
+  <script src="/static/retention.js?v=1.0.3" defer></script>
+  <script src="/static/camera-search.js?v=1.0.3" defer></script>
+  <script src="/static/app.js?v=1.0.3" defer></script>
 </head>
 <body>
-  <a class="skip" href="#workspace">跳到工作区</a>
+  <a class="skip" href="#workspace">跳到内容</a>
   <header class="masthead">
     <div class="shell topbar">
-      <a class="brand" href="#search" aria-label="玄瞳 MetaEye 首页"><img src="/static/mark.svg" width="37" height="37" alt=""><span>玄瞳 <strong>MetaEye</strong></span></a>
-      <nav aria-label="工作台导航">
-        <a href="#search" data-nav="search" aria-current="page">行人检索</a>
-        <a href="#trajectory" data-nav="trajectory">轨迹追溯</a>
-        <a href="?gsource=camera#gallery" data-nav="gallery" data-browse="camera">行人图库</a>
-        <a href="#devices" data-nav="devices">设备管理</a>
-        <a href="#diagnostics" data-nav="diagnostics">模型分析</a>
-        <a href="#records" data-nav="records">检索记录</a>
-        <a href="#training" data-nav="training" hidden>训练数据</a>
+      <a class="brand" href="#search" aria-label="玄瞳首页">
+        <img src="/static/mark.svg" width="30" height="30" alt="">
+        <span>玄瞳 <strong>MetaEye</strong></span>
+      </a>
+      <nav class="main-nav" aria-label="主导航">
+        <a href="#search" data-nav="search" aria-current="page">找人</a>
+        <a href="?gsource=camera#gallery" data-nav="gallery" data-browse="camera">相册</a>
+        <a href="#devices" data-nav="devices">摄像头</a>
       </nav>
-      <span class="local-tag" id="connection-status">连接本地服务</span>
-      <div id="team-tools" class="team-tools" hidden>
-        <button type="button" class="text-button" id="team-jump">团队留言</button>
-        <button type="button" class="text-button" id="edit-profile">个人资料</button>
-        <button type="button" class="text-button" id="team-logout">退出</button>
+      <div class="topbar-right">
+        <a class="text-button" id="demo-link" href="/demo" target="_blank" rel="noopener">演示</a>
+        <div class="tools-menu-wrap" id="tools-wrap">
+          <button type="button" class="tools-trigger" id="tools-trigger" aria-expanded="false" aria-controls="tools-dropdown">高级工具</button>
+          <div class="tools-dropdown" id="tools-dropdown" hidden>
+            <a href="#trajectory" data-nav="trajectory">轨迹与地图</a>
+            <a href="#records" data-nav="records">查找记录</a>
+            <a href="#diagnostics" data-nav="diagnostics">模型分析</a>
+            <a href="#training" data-nav="training" hidden>训练数据</a>
+          </div>
+        </div>
+        <span class="local-tag" id="connection-status">已连接</span>
+        <div id="team-tools" class="team-tools" hidden>
+          <button type="button" class="text-button" id="team-jump">留言</button>
+          <button type="button" class="text-button" id="edit-profile">资料</button>
+          <button type="button" class="text-button" id="team-logout">退出</button>
+        </div>
       </div>
     </div>
   </header>
+
   <div class="team-layout">
-  <main class="shell" id="workspace" tabindex="-1">
-    <noscript><p class="notice error">请启用 JavaScript 后使用工作台。此应用需要通过本地服务启动。</p></noscript>
-    <div id="connection-error" class="notice error" hidden></div>
+    <main class="shell" id="workspace" tabindex="-1">
+      <noscript><p class="notice error">请启用 JavaScript 后使用。</p></noscript>
+      <div id="connection-error" class="notice error" hidden></div>
 
-    <section id="page-search" data-page="search" aria-labelledby="search-title">
-      <div class="page-heading"><div><h1 id="search-title">行人检索</h1></div><a class="button quiet" href="#devices"><svg class="icon" aria-hidden="true"><use href="#i-camera"/></svg>从摄像头选取</a></div>
-      <div class="notice" id="model-notice">正在读取模型与图库配置…</div>
-      <div class="retrieval-workspace">
-        <aside class="query-pane" aria-label="查询图与检索条件">
-          <div class="section-line"><h2>查询图像</h2><span class="tag" id="query-modality-tag">可见光</span></div>
-          <div class="query-stage"><img id="query-image" src="/static/mark.svg" alt="当前查询行人图像" hidden><button type="button" id="query-empty" class="empty compact"><svg class="large-icon" aria-hidden="true"><use href="#i-image"/></svg><span>点击或拖入行人照片</span></button><span id="query-source" class="image-caption" hidden></span></div>
-          <div class="query-meta"><strong id="query-label">尚未选择查询图</strong><button class="text-button" id="query-detail" disabled>查看原图</button></div>
-          <div class="two-actions"><button id="upload-query" class="button quiet"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>上传图片</button><button id="choose-sample" hidden class="button quiet">选择样例</button></div>
-          <input id="query-file" type="file" accept="image/png,image/jpeg,image/bmp,image/webp" hidden>
-          <label for="search-gallery">目标图库</label><select id="search-gallery"><option value="camera">摄像头录像图库</option><option value="local">本地手动图库</option><option value="regdb">RegDB 公开测试图库</option></select>
-          <div id="camera-period">
-            <label for="home-window">时间范围</label>
-            <select id="home-window"><option value="recent">最近 10 分钟</option><option value="latest">最近可查时段</option><option value="custom">自定义时段</option></select>
-            <div id="home-dates" hidden>
-              <label for="home-start">开始时间</label><input type="datetime-local" id="home-start" step="1">
-              <label for="home-end">结束时间</label><input type="datetime-local" id="home-end" step="1">
+      <!-- 1. 找人（首页） -->
+      <section id="page-search" data-page="search" aria-labelledby="search-title">
+        <h1 id="search-title" class="visually-hidden">找人</h1>
+        <div class="notice" id="model-notice" hidden></div>
+        <div class="retrieval-workspace">
+          <aside class="query-pane" aria-label="放照片并开始找人">
+            <div class="query-stage" id="query-stage">
+              <img id="query-image" src="/static/mark.svg" alt="要找的人" hidden>
+              <button type="button" id="query-empty" class="empty">
+                <svg class="large-icon" aria-hidden="true"><use href="#i-image"/></svg>
+                <span>点这里选照片</span>
+              </button>
+              <span id="query-source" class="image-caption" hidden></span>
+            </div>
+
+            <div class="query-meta" id="query-meta-bar" hidden>
+              <strong id="query-label">未选照片</strong>
+              <div class="two-actions">
+                <span class="tag" id="query-modality-tag" hidden>彩色</span>
+                <button type="button" class="text-button" id="query-detail" disabled>大图</button>
+              </div>
+            </div>
+
+            <div class="query-actions">
+              <button type="button" id="upload-query" class="button quiet"><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg><span>选照片</span></button>
+              <a class="button quiet" id="from-camera-link" href="#devices"><svg class="icon" aria-hidden="true"><use href="#i-camera"/></svg>摄像头拍</a>
+              <button type="button" id="choose-sample" hidden class="button quiet">样例</button>
+            </div>
+            <input id="query-file" type="file" accept="image/png,image/jpeg,image/bmp,image/webp" hidden>
+
+            <div id="camera-period" class="period-block">
+              <div class="seg-group" id="window-pills" role="group" aria-label="查找时间"></div>
+              <select id="home-window" hidden>
+                <option value="latest" selected>最近录像</option>
+                <option value="recent">10 分钟内</option>
+                <option value="custom">自选时间</option>
+              </select>
+              <div id="home-dates" hidden>
+                <label for="home-start">开始<input type="datetime-local" id="home-start" step="1"></label>
+                <label for="home-end">结束<input type="datetime-local" id="home-end" step="1"></label>
+              </div>
+            </div>
+
+            <div class="primary-cta">
+              <button type="button" class="button primary wide" id="camera-search">开始找人</button>
+              <button type="button" hidden id="run-search" class="button primary wide" disabled><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span>开始找人</span></button>
+              <p id="home-feedback" class="help" role="status"></p>
+            </div>
+
+            <details class="options" id="search-advanced">
+              <summary>更多选项</summary>
+              <label for="search-gallery">查找范围</label>
+              <select id="search-gallery">
+                <option value="camera">监控录像</option>
+                <option value="local">手动相册</option>
+                <option value="regdb">公开测试集</option>
+              </select>
+              <label for="query-modality">照片类型</label>
+              <select id="query-modality">
+                <option value="visible">彩色</option>
+                <option value="thermal">红外</option>
+              </select>
+              <div id="home-options">
+                <label for="home-threshold">像不像要求</label>
+                <div class="seg-group threshold-pills" id="threshold-pills" role="group" aria-label="匹配要求">
+                  <button type="button" class="seg-btn" data-th="0.45">宽松</button>
+                  <button type="button" class="seg-btn" data-th="0.55" aria-pressed="true">适中</button>
+                  <button type="button" class="seg-btn" data-th="0.70">严格</button>
+                </div>
+                <input id="home-threshold" type="number" value="0.55" min="0" max="1" step="0.01" required style="margin-top:8px">
+                <label for="home-scope">机位类型</label>
+                <select id="home-scope">
+                  <option value="all">全部机位</option>
+                  <option value="cross">仅跨模态</option>
+                </select>
+                <label for="home-model">比对模型</label>
+                <select id="home-model"></select>
+                <details class="options device-options">
+                  <summary>计算设备 <span id="home-runtime"></span></summary>
+                  <select id="home-device" name="device">
+                    <option value="auto">自动（优先 GPU）</option>
+                    <option value="cpu">CPU</option>
+                    <option value="gpu">GPU</option>
+                  </select>
+                  <p class="help" id="home-device-info" role="status"></p>
+                  <button class="text-button" id="home-device-save" type="button" disabled>设为默认</button>
+                </details>
+              </div>
+              <div id="image-search-settings" hidden>
+                <div id="local-gallery-links" hidden>
+                  <p id="local-gallery-target" class="help"></p>
+                  <div class="gallery-links">
+                    <a class="text-button" data-browse="local" href="?gsource=local&amp;gmod=visible#gallery">打开手动相册</a>
+                    <a class="text-button" data-browse="camera" href="?gsource=camera#gallery">监控抓拍</a>
+                  </div>
+                </div>
+                <label for="search-model">比对模型</label>
+                <select id="search-model"><option>读取中…</option></select>
+                <details class="options device-options">
+                  <summary>计算设备 <span id="search-runtime"></span></summary>
+                  <select id="search-device">
+                    <option value="auto">自动（优先 GPU）</option>
+                    <option value="cpu">CPU</option>
+                    <option value="gpu">GPU</option>
+                  </select>
+                  <p class="help" id="search-device-info" role="status"></p>
+                  <button class="text-button" id="search-device-save" type="button" disabled>设为默认</button>
+                </details>
+                <details class="compare-control">
+                  <summary>双模型对比</summary>
+                  <label for="compare-model">第二个模型</label>
+                  <select id="compare-model"><option value="">不对比</option></select>
+                </details>
+              </div>
+            </details>
+          </aside>
+
+          <div class="results-pane">
+            <section id="home-results" hidden aria-label="找到的人">
+              <div class="section-line">
+                <h2>找到结果</h2>
+                <button type="button" class="text-button" id="home-reset">返回</button>
+              </div>
+              <p class="help" id="home-summary" role="status"></p>
+              <div id="home-matches" class="gallery-grid camera-grid"></div>
+              <button type="button" class="text-button" id="home-trace">轨迹与地图 →</button>
+            </section>
+
+            <section id="recent-camera" hidden>
+              <div class="section-line">
+                <h2>最近拍到 <span class="tag num" id="recent-count"></span></h2>
+                <a class="text-button" href="?gsource=camera#gallery" data-browse="camera">全部 →</a>
+              </div>
+              <div class="gallery-grid camera-grid" id="recent-grid"></div>
+              <p class="help" role="status" id="recent-note"></p>
+            </section>
+
+            <div id="image-results" hidden>
+              <div class="results-head">
+                <div><h2>找到结果</h2><p id="result-subtitle"></p></div>
+                <span class="tag cool" id="direction-tag">彩色 → 红外</span>
+              </div>
+              <div class="result-context">
+                <span>图库 <strong id="gallery-count">—</strong></span>
+                <span>来源 <strong id="query-type">样例</strong></span>
+              </div>
+              <div id="results-area" aria-live="polite">
+                <div class="empty result-empty">
+                  <svg class="large-icon" aria-hidden="true"><use href="#i-search"/></svg>
+                  <h3>选张照片点「开始找人」</h3>
+                </div>
+              </div>
+              <div id="review-panel" class="review-bar" hidden>
+                <div><strong>核对</strong><p id="review-state">点照片确认</p></div>
+                <div class="two-actions">
+                  <button type="button" class="button quiet" id="no-match">都不是</button>
+                  <a class="text-button" href="#records" id="still-record-link">记录</a>
+                </div>
+              </div>
+            </div>
+
+            <div class="sample-section" hidden>
+              <div class="section-line">
+                <h3>点一张试试</h3>
+                <span class="muted">
+                  <span id="sample-description"></span>
+                  <a id="sample-credits" hidden></a>
+                  <a id="sample-license" hidden> · CC BY 4.0</a>
+                </span>
+              </div>
+              <div class="sample-strip" id="sample-strip" aria-label="样例照片"></div>
             </div>
           </div>
-          <details class="options" id="search-advanced"><summary>高级设置</summary>
-          <label for="query-modality">图像类型</label><select id="query-modality"><option value="visible">可见光</option><option value="thermal">红外</option></select>
-          <div id="home-options">
-            <label for="home-model">检索模型</label><select id="home-model"></select>
-          <details class="options device-options"><summary>推理设备 <span id="home-runtime"></span></summary>
-            <label for="home-device">人物比对推理设备</label><select id="home-device" name="device"><option value="auto">自动（兼容时优先 GPU）</option><option value="cpu">CPU</option><option value="gpu">GPU</option></select>
-          <p class="help" id="home-device-info" role="status">等待模型就绪…</p>
-          <button class="text-button" id="home-device-save" type="button" disabled title="下次启动本工作区的建库任务会采用此偏好，命令行可单独指定">设为工作区默认</button>
-          </details>
-            <label for="home-scope">搜索范围</label><select id="home-scope"><option value="all">两种模态</option><option value="cross">仅另一种模态</option></select>
-            <label for="home-threshold">最低相似度</label><input id="home-threshold" type="number" value="0.55" min="0" max="1" step="0.01" required>
-          </div>
-          <div id="image-search-settings" hidden>
-          <div id="local-gallery-links" hidden>
-            <p id="local-gallery-target" class="help"></p>
-            <div class="gallery-links"><a class="text-button" data-browse="local" href="?gsource=local&amp;gmod=visible#gallery">浏览手动图库</a><a class="text-button" data-browse="camera" href="?gsource=camera#gallery">查看摄像头最新入库</a></div>
-          </div>
-          <label for="search-model">检索模型</label><select id="search-model"><option>读取模型配置…</option></select>
-          <details class="options device-options"><summary>推理设备 <span id="search-runtime"></span></summary>
-            <label for="search-device">人物比对推理设备</label><select id="search-device"><option value="auto">自动（兼容时优先 GPU）</option><option value="cpu">CPU</option><option value="gpu">GPU</option></select>
-          <p class="help" id="search-device-info" role="status">等待模型就绪…</p>
-          <button class="text-button" id="search-device-save" type="button" disabled title="下次启动本工作区的建库任务会采用此偏好，命令行可单独指定">设为工作区默认</button>
-          </details>
-          <details class="compare-control"><summary>对比两个模型</summary><label for="compare-model">第二个模型</label><select id="compare-model"><option value="">不启用对照</option></select></details>
-          </div>
-          </details>
-          <button type="button" class="button primary wide" id="camera-search">开始检索</button>
-          <p id="home-feedback" class="help" role="status"></p>
-          <button hidden id="run-search" class="button primary wide" disabled><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><span>开始检索</span></button>
-
-        </aside>
-        <div class="results-pane">
-          <section id="home-results" hidden aria-label="录像检索结果">
-            <div class="section-line"><h2>检索结果</h2><button type="button" class="text-button" id="home-reset">返回最近入库</button></div>
-            <p class="help" id="home-summary" role="status"></p>
-            <div id="home-matches" class="gallery-grid camera-grid"></div>
-            <button type="button" class="text-button" id="home-trace">查看完整轨迹与原帧 →</button>
-          </section>
-          <section id="recent-camera" hidden>
-            <div class="section-line"><h2>最近入库 <span class="muted" id="recent-count"></span></h2><a class="text-button" href="?gsource=camera#gallery" data-browse="camera">查看图库 →</a></div>
-            <div class="gallery-grid camera-grid" id="recent-grid"></div>
-            <p class="help" role="status" id="recent-note"></p>
-          </section>
-          <div id="image-results">
-          <div class="results-head"><div><h2>检索结果</h2><p id="result-subtitle"></p></div><span class="tag cool" id="direction-tag">可见光 → 红外</span></div>
-          <div class="result-context"><span>图库 <strong id="gallery-count">读取中</strong></span><span>查询方式 <strong id="query-type">公开样例</strong></span></div>
-          <div id="results-area" aria-live="polite"><div class="empty result-empty"><svg class="large-icon" aria-hidden="true"><use href="#i-search"/></svg><h3>等待检索</h3></div></div>
-          <div id="review-panel" class="review-bar" hidden><div><strong>人工复核</strong><p id="review-state">点击图片复核。</p></div><button class="button quiet" id="no-match">本次候选中未找到</button><a class="text-button" href="#records" id="still-record-link">查看检索记录</a></div>
-          </div>
-          <div class="sample-section" hidden><div class="section-line"><h3>公开查询样例</h3><span class="muted"><span id="sample-description">RegDB 第 1 组测试划分</span><a id="sample-credits" hidden></a><a id="sample-license" hidden> · CC BY 4.0</a></span></div><div class="sample-strip" id="sample-strip" aria-label="公开查询样例"><p class="muted">正在加载样例…</p></div></div>
         </div>
-      </div>
-    </section>
+      </section>
 
-    <section id="page-devices" data-page="devices" aria-labelledby="devices-title" hidden>
-      <div class="page-heading"><h1 id="devices-title">设备管理</h1>
-        <div class="two-actions" id="record-actions" hidden><button type="button" class="button primary" id="collection-start" disabled>开始采集</button><button type="button" class="button quiet" id="collection-stop" disabled>停止采集</button></div>
-      </div>
-      <div class="record-status" id="record-status" hidden>
-        <p class="help" id="collection-state" role="status"></p>
-        <p class="help" id="collection-timing"></p>
-        <p class="help" id="collection-indexing" role="status" hidden></p>
-
-        <p class="help" id="collection-count"></p>
-        <p class="help" id="collection-error" role="alert" hidden></p>
-        <a class="text-button" href="?gsource=camera#gallery" target="_blank" rel="noopener">查看图库 ↗</a>
-      </div>
-      <div class="device-workspace">
-        <div class="capture-pane"><div class="section-line"><h2 id="capture-title">设备画面</h2><span class="tag" id="camera-state" role="status">预览未连接</span></div>
-          <p id="preview-source" class="help" aria-live="polite" hidden></p>
-          <div class="capture-stage" id="capture-stage"><video id="camera-video" poster="/static/camera-idle.svg" autoplay playsinline muted hidden></video><canvas id="network-preview" aria-label="网络摄像头实时画面" hidden></canvas><img id="capture-image" src="/static/mark.svg" alt="待框选的摄像头截图或本地图片" hidden><div id="capture-placeholder" class="empty" aria-hidden="true"><svg class="large-icon"><use href="#i-camera"/></svg></div><div id="crop-rectangle" hidden></div></div>
-          <div class="capture-toolbar" id="crop-tools" hidden><p id="crop-help"></p><button class="text-button" id="reset-crop" disabled>恢复全图</button></div>
-          <div class="preview-actions"><button class="button quiet" id="connect-camera">开始网络预览</button><button class="button quiet" id="stop-camera" disabled>停止预览</button>
-          <button class="button quiet" id="take-snapshot" disabled><svg class="icon" aria-hidden="true"><use href="#i-camera"/></svg>截取当前画面</button>
-          <button class="button quiet" id="resume-preview" hidden>返回实时预览</button>
-          <button class="text-button" id="import-scene">导入本地图片</button><input id="scene-file" type="file" accept="image/png,image/jpeg,image/bmp,image/webp" hidden>
-          </div>
-          <div class="preview-actions selection-actions">
-          <button class="button primary" id="capture-query" disabled>用选区检索</button><button class="button quiet" id="capture-gallery" disabled>加入手动图库</button></div>
-          <p id="device-message" class="help" aria-live="polite"></p>
-          <a class="text-button" id="saved-capture-link" target="_blank" rel="noopener" hidden>在图库查看刚保存的图 ↗</a>
-        </div>
-        <aside class="device-settings"><h2>采集配置</h2>
-          <label for="camera-type">摄像头类型</label><select id="camera-type"><option value="network">网络摄像头</option><option value="local">内置或 USB 摄像头</option></select>
-          <div id="network-fields">
-            <label for="camera-address">摄像头 IP</label><input id="camera-address" value="192.168.1.64" spellcheck="false" inputmode="decimal" maxlength="15">
-            <div class="field-row"><div><label for="camera-user">设备用户名</label><input id="camera-user" value="admin" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="128">
-            </div><div><label for="camera-password">设备密码</label><input id="camera-password" type="password" placeholder="设备登录密码" autocomplete="off" maxlength="256"></div></div>
-            <details class="options" id="stream-options"><summary>端口与码流</summary>
-            <div class="camera-address-fields">
-              <div><label for="camera-port">RTSP 端口</label><input id="camera-port" type="number" value="554" min="1" max="65535" step="1"></div>
-              <div><label for="camera-channel">视频码流</label><select id="camera-channel"><option value="101">主码流（101）</option><option value="102">子码流（102）</option><option value="number">其他通道编号</option><option value="path">自定义取流路径</option></select></div>
+      <!-- 2. 相册 -->
+      <section id="page-gallery" data-page="gallery" aria-labelledby="gallery-title" hidden>
+        <div class="gallery-top">
+          <div class="page-title-group">
+            <h1 id="gallery-title">相册</h1>
+            <div id="camera-overview" class="stat-pills">
+              <span class="stat-pill">共 <strong id="camera-tracklets">—</strong></span>
+              <span class="stat-pill">录像 <strong id="camera-recordings">—</strong></span>
+              <span class="stat-pill">最新 <strong id="camera-latest">—</strong></span>
+              <span class="tag warn" id="camera-gallery-queue" role="status" hidden></span>
             </div>
-            <div id="camera-number-field" hidden><label for="camera-number">通道编号</label><input id="camera-number" type="number" min="1" step="1" placeholder="例如 201"></div>
-            <div id="camera-path-field" hidden><label for="camera-path">设备取流路径（可带查询参数）</label><input id="camera-path" type="text" autocomplete="off" spellcheck="false" maxlength="1024" placeholder="/cam/realmonitor?channel=2&amp;subtype=0"></div>
-            </details>
           </div>
-          <div id="local-fields" hidden><label for="camera-select">本机视频设备</label><select id="camera-select"><option value="">连接时选择默认设备</option></select></div>
-          <details class="options"><summary>设备名称与成像类型</summary>
-          <div class="field-row"><div><label for="camera-modality">成像类型</label><select id="camera-modality"><option value="visible">可见光</option><option value="thermal">热红外</option></select></div><div><label for="camera-label">设备名称</label><input id="camera-label" value="网络摄像头" maxlength="80"></div></div>
-          </details>
-          <section id="collection-controls" hidden aria-labelledby="collection-title">
-            <div class="rule"></div><h3 id="collection-title">录像与建库</h3>
-            <div class="field-row"><div><label for="collection-camera">机位编号</label><input id="collection-camera" value="CAM-A" maxlength="32" list="collection-cameras" autocomplete="off" spellcheck="false"><datalist id="collection-cameras"></datalist>
-            </div><div><label for="collection-mode">录制模式</label><select id="collection-mode"><option value="continuous">持续录制</option><option value="trial">试录 10 分钟</option></select></div></div>
-            <details class="options" id="session-log"><summary>采集历史</summary>
-              <ul id="session-items" class="tr-index-list"></ul>
-              <button type="button" class="text-button" id="session-prev">上一页</button>
-              <button type="button" class="text-button" id="session-next">下一页</button>
-            </details>
-            <details class="options" id="collection-settings-panel"><summary>工作区建库设置</summary>
-              <form id="collection-settings">
-                <fieldset disabled>
-                  <label>建库使用的人物比对模型<select name="model"></select></label>
-                  <div class="tr-pair">
-                    <label>每秒检测帧数<input name="fps" type="number" min="0.25" max="20" step="any" required></label>
-                    <label>检测置信度<input name="confidence" type="number" min="0" max="1" step="any" required></label>
+          <div class="two-actions">
+            <button type="button" class="button quiet" id="gallery-refresh">刷新</button>
+            <button type="button" class="button primary" id="gallery-upload" hidden><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>上传照片</button>
+            <input id="gallery-file" type="file" accept="image/png,image/jpeg,image/bmp,image/webp" hidden>
+          </div>
+        </div>
+
+        <div class="filter-bar">
+          <div class="filter-controls">
+            <div class="seg-group" id="gallery-source-pills" role="group" aria-label="相册来源"></div>
+            <select id="gallery-source" hidden>
+              <option value="camera">监控抓拍</option>
+              <option value="local">手动相册</option>
+              <option value="regdb">公开测试集</option>
+            </select>
+            <div id="camera-gallery-mode">
+              <div class="seg-group" id="camera-mod-pills" role="group" aria-label="画面类型"></div>
+              <select id="camera-gallery-modality" hidden>
+                <option value="all">全部</option>
+                <option value="visible">彩色</option>
+                <option value="thermal">红外</option>
+              </select>
+            </div>
+            <div id="still-gallery-mode" hidden>
+              <div class="seg-group" id="still-mod-pills" role="group" aria-label="画面类型"></div>
+              <select id="gallery-modality" hidden>
+                <option value="thermal">红外</option>
+                <option value="visible">彩色</option>
+              </select>
+            </div>
+            <label class="filter-search" id="gallery-name-search" hidden>
+              <input type="search" id="gallery-filter" placeholder="搜索名称">
+            </label>
+          </div>
+          <div class="two-actions">
+            <span class="muted" id="gallery-summary"></span>
+            <div id="camera-feed-head" class="two-actions">
+              <span class="tag ok" id="camera-gallery-status" role="status">自动更新</span>
+              <button type="button" class="text-button" id="camera-feed-latest" hidden>回最新</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="gallery-grid" class="gallery-grid" aria-live="off"></div>
+        <div class="pagination">
+          <button type="button" class="button quiet" id="gallery-prev" disabled>上一页</button>
+          <span id="gallery-pagination" class="num">—</span>
+          <button type="button" class="button quiet" id="gallery-next" disabled>下一页</button>
+        </div>
+      </section>
+
+      <!-- 3. 摄像头 -->
+      <section id="page-devices" data-page="devices" aria-labelledby="devices-title" hidden>
+        <h1 id="devices-title" class="visually-hidden">摄像头</h1>
+
+        <div class="record-banner" id="record-status" hidden>
+          <div class="record-banner-info">
+            <div class="record-status-line">
+              <span class="status-dot" id="collection-dot"></span>
+              <span id="collection-state" role="status">未开启</span>
+              <span class="tag" id="collection-count"></span>
+            </div>
+            <div class="record-sub">
+              <p id="collection-timing"></p>
+              <p id="collection-indexing" role="status" hidden></p>
+              <p id="collection-error" role="alert" class="team-error" hidden></p>
+            </div>
+          </div>
+          <div class="two-actions" id="record-actions" hidden>
+            <a class="text-button" href="?gsource=camera#gallery" data-browse="camera">看相册 →</a>
+            <button type="button" class="button primary" id="collection-start" disabled>开始拍人</button>
+            <button type="button" class="button danger" id="collection-stop" disabled>停止</button>
+          </div>
+        </div>
+
+        <div class="device-workspace">
+          <div class="capture-pane">
+            <div class="section-line">
+              <h2 id="capture-title">画面</h2>
+              <span class="tag" id="camera-state" role="status">未连接</span>
+            </div>
+            <p id="preview-source" class="help" aria-live="polite" hidden></p>
+            <div class="capture-stage" id="capture-stage">
+              <video id="camera-video" poster="/static/camera-idle.svg" autoplay playsinline muted hidden></video>
+              <canvas id="network-preview" aria-label="摄像头实时画面" hidden></canvas>
+              <img id="capture-image" src="/static/mark.svg" alt="截取画面" hidden>
+              <div id="capture-placeholder" class="empty" aria-hidden="true">
+                <svg class="large-icon"><use href="#i-camera"/></svg>
+                <span>点下方「看画面」</span>
+              </div>
+              <div id="crop-rectangle" hidden></div>
+            </div>
+            <div class="capture-toolbar" id="crop-tools" hidden>
+              <p id="crop-help"></p>
+              <button type="button" class="text-button" id="reset-crop" disabled>重选</button>
+            </div>
+            <div class="preview-actions">
+              <button type="button" class="button quiet" id="connect-camera">看画面</button>
+              <button type="button" class="button quiet" id="stop-camera" disabled>关闭</button>
+              <button type="button" class="button primary" id="take-snapshot" disabled>截一张</button>
+              <button type="button" class="button quiet" id="resume-preview" hidden>回实时</button>
+              <button type="button" class="text-button" id="import-scene">选本地图</button>
+              <input id="scene-file" type="file" accept="image/png,image/jpeg,image/bmp,image/webp" hidden>
+            </div>
+            <div class="preview-actions selection-actions" id="selection-actions" hidden>
+              <button type="button" class="button primary" id="capture-query" disabled>用这个人找</button>
+              <button type="button" class="button quiet" id="capture-gallery" disabled>存进相册</button>
+            </div>
+            <p id="device-message" class="help" aria-live="polite"></p>
+            <a class="text-button" id="saved-capture-link" target="_blank" rel="noopener" hidden>去相册查看 ↗</a>
+          </div>
+
+          <aside class="device-settings">
+            <div class="seg-group" id="camera-type-pills" role="group" aria-label="摄像头类型"></div>
+            <select id="camera-type" hidden>
+              <option value="network">网络摄像头</option>
+              <option value="local">电脑摄像头</option>
+            </select>
+
+            <div id="network-fields">
+              <label for="camera-address">摄像头地址 (IP)</label>
+              <input id="camera-address" value="192.168.1.64" spellcheck="false" inputmode="decimal" maxlength="15">
+              <div class="field-row">
+                <div><label for="camera-user">账号</label><input id="camera-user" value="admin" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="128"></div>
+                <div><label for="camera-password">密码</label><input id="camera-password" type="password" placeholder="输入密码" autocomplete="off" maxlength="256"></div>
+              </div>
+              <div id="collection-controls" hidden>
+                <label for="collection-camera">机位名</label>
+                <input id="collection-camera" value="CAM-A" maxlength="32" list="collection-cameras" autocomplete="off" spellcheck="false">
+                <datalist id="collection-cameras"></datalist>
+              </div>
+            </div>
+
+            <div id="local-fields" hidden>
+              <label for="camera-select">选择设备</label>
+              <select id="camera-select"><option value="">默认摄像头</option></select>
+            </div>
+
+            <details class="options" id="device-pro-options">
+              <summary>专业设置</summary>
+
+              <details class="options" id="stream-options">
+                <summary>端口与码流</summary>
+                <div class="field-row">
+                  <div><label for="camera-port">RTSP 端口</label><input id="camera-port" type="number" value="554" min="1" max="65535" step="1"></div>
+                  <div><label for="camera-channel">码流</label>
+                    <select id="camera-channel">
+                      <option value="101">主码流 (101)</option>
+                      <option value="102">子码流 (102)</option>
+                      <option value="number">其他编号</option>
+                      <option value="path">自定义路径</option>
+                    </select>
                   </div>
-                  <div class="tr-pair">
-                    <label>最小框宽（画面宽度 %）<input name="min_width_ratio" type="number" min="0" max="100" step="any" required></label>
-                    <label>最小框高（画面高度 %）<input name="min_height_ratio" type="number" min="0" max="100" step="any" required></label>
-                  </div>
-                  <p class="help">最小宽高设为 0 可关闭对应过滤。保存后从下一段录像生效。</p>
-                  <button type="submit" class="button quiet">保存建库设置</button>
-                </fieldset>
-              </form>
+                </div>
+                <div id="camera-number-field" hidden><label for="camera-number">通道编号</label><input id="camera-number" type="number" min="1" step="1" placeholder="201"></div>
+                <div id="camera-path-field" hidden><label for="camera-path">取流路径</label><input id="camera-path" type="text" autocomplete="off" spellcheck="false" maxlength="1024" placeholder="/cam/realmonitor?channel=2&amp;subtype=0"></div>
+              </details>
+
+              <details class="options">
+                <summary>名称、类型与录制模式</summary>
+                <div class="field-row">
+                  <div><label for="camera-modality">画面类型</label><select id="camera-modality"><option value="visible">彩色</option><option value="thermal">红外</option></select></div>
+                  <div><label for="camera-label">设备名</label><input id="camera-label" value="网络摄像头" maxlength="80"></div>
+                </div>
+                <label for="collection-mode">录制时长</label>
+                <select id="collection-mode">
+                  <option value="continuous">持续录制</option>
+                  <option value="trial">试录 10 分钟</option>
+                </select>
+              </details>
+
+              <details class="options" id="collection-settings-panel">
+                <summary>建库参数</summary>
+                <form id="collection-settings">
+                  <fieldset disabled>
+                    <label>比对模型<select name="model"></select></label>
+                    <div class="tr-pair">
+                      <label>每秒帧数<input name="fps" type="number" min="0.25" max="20" step="any" required></label>
+                      <label>置信度<input name="confidence" type="number" min="0" max="1" step="any" required></label>
+                    </div>
+                    <div class="tr-pair">
+                      <label>最小宽 %<input name="min_width_ratio" type="number" min="0" max="100" step="any" required></label>
+                      <label>最小高 %<input name="min_height_ratio" type="number" min="0" max="100" step="any" required></label>
+                    </div>
+                    <button type="submit" class="button quiet" style="margin-top:10px">保存参数</button>
+                  </fieldset>
+                </form>
                 <p class="help" id="collection-detector" hidden></p>
                 <p class="help" id="collection-applied" hidden></p>
-            </details>
                 <p class="help" id="collection-settings-note" role="status"></p>
-          </section>
-        </aside>
-      </div>
-      <form class="tr-card" id="camera-retention" hidden>
-        <details><summary>采集资料保留时间</summary>
-        <div class="tr-pair">
-          <label>行人图与原始整帧（天）<input name="evidence_days" type="number" min="1" max="3650" required></label>
-          <label>完整录像（天）<input name="video_days" type="number" min="1" max="3650" required></label>
+              </details>
+
+              <details class="options" id="session-log">
+                <summary>录制历史</summary>
+                <ul id="session-items" class="tr-index-list"></ul>
+                <div class="two-actions" style="margin-top:8px">
+                  <button type="button" class="text-button" id="session-prev">上一页</button>
+                  <button type="button" class="text-button" id="session-next">下一页</button>
+                </div>
+              </details>
+
+              <form id="camera-retention" hidden>
+                <details class="options">
+                  <summary>保留天数</summary>
+                  <div class="tr-pair">
+                    <label>行人图（天）<input name="evidence_days" type="number" min="1" max="3650" required></label>
+                    <label>完整录像（天）<input name="video_days" type="number" min="1" max="3650" required></label>
+                  </div>
+                  <button class="button quiet" type="submit" disabled style="margin-top:10px">保存天数</button>
+                  <p id="retention-message" class="help" role="status"></p>
+                </details>
+              </form>
+            </details>
+          </aside>
         </div>
-        <p class="help">缩短期限会清理已到期的资料。</p>
-        <button class="button quiet" type="submit" disabled>保存保留时间</button>
+      </section>
+
+      <!-- 高级工具 1：轨迹与地图 -->
+      <section id="page-trajectory" data-page="trajectory" aria-labelledby="trajectory-title" hidden>
+        <div class="page-heading">
+          <div class="page-title-group">
+            <a class="text-button" href="#search">← 返回找人</a>
+            <h1 id="trajectory-title">轨迹与地图</h1>
+          </div>
+          <div class="two-actions">
+            <span class="help" id="tr-overview" role="status" style="margin:0"></span>
+            <span class="help" id="tr-queue" role="status" style="margin:0"></span>
+            <button type="button" class="button quiet" id="tr-refresh">刷新</button>
+          </div>
+        </div>
+
+        <section class="record-window" aria-label="录像时间轴">
+          <div class="record-toolbar">
+            <strong id="tr-range" role="status">录像时段</strong>
+            <button class="text-button" type="button" id="tr-latest" hidden>最近可查</button>
+          </div>
+          <div id="tr-bars"></div>
+          <div class="help" id="tr-interval" role="status"></div>
+        </section>
+        <div id="tr-capture-errors"></div>
+        <p id="tr-banner" role="status"></p>
+
+        <div class="tr-workspace">
+          <form class="tr-card tr-controls" id="tr-search">
+            <h2>查找条件</h2>
+            <label for="tr-photo">行人照片</label>
+            <input id="tr-photo" name="file" type="file" accept="image/*" required>
+            <div id="tr-inherited" class="tr-query-preview" hidden>
+              <img id="tr-inherited-img" alt="查询图">
+              <button type="button" class="text-button" id="tr-replace">换一张</button>
+            </div>
+            <label for="tr-window">时间范围</label>
+            <select id="tr-window">
+              <option value="recent">最近 10 分钟</option>
+              <option value="custom">自选时间</option>
+            </select>
+            <div id="tr-dates" hidden>
+              <label for="tr-start">开始</label><input id="tr-start" type="datetime-local" step="1" required disabled>
+              <label for="tr-end">结束</label><input id="tr-end" type="datetime-local" step="1" required disabled>
+            </div>
+            <details class="options" id="tr-advanced">
+              <summary>更多参数</summary>
+              <label for="tr-modality">照片类型</label><select id="tr-modality" name="modality"><option value="visible">彩色</option><option value="thermal">红外</option></select>
+              <label for="tr-model">比对模型</label><select id="tr-model" name="model" required></select>
+              <details class="options device-options">
+                <summary>计算设备 <span id="tr-runtime"></span></summary>
+                <select id="tr-device" name="device"><option value="auto">自动（优先 GPU）</option><option value="cpu">CPU</option><option value="gpu">GPU</option></select>
+                <p class="help" id="tr-device-info" role="status"></p>
+                <button class="text-button" id="tr-device-save" type="button" disabled>设为默认</button>
+              </details>
+              <label for="tr-scope">机位类型</label><select id="tr-scope" name="scope"><option value="all">全部机位</option><option value="cross">仅跨模态</option></select>
+              <label for="tr-threshold">最低相似度</label><input id="tr-threshold" name="threshold" type="number" value="0.55" min="0" max="1" step="0.01" required>
+            </details>
+            <button class="button primary wide" type="submit" style="margin-top:14px">开始查找</button>
+            <details class="options" id="past-search">
+              <summary>最近查找</summary>
+              <select id="tr-history"><option value="">选择记录</option></select>
+            </details>
+          </form>
+
+          <div class="tr-card tr-map-card">
+            <div class="section-line">
+              <h2 id="tr-panel-heading">出现记录</h2>
+              <span id="tr-map-legend" class="muted" hidden>虚线为推测路线</span>
+            </div>
+            <div class="tr-map" id="tr-map">
+              <img id="tr-plan" alt="平面图" hidden>
+              <div id="tr-map-empty" class="tr-map-empty"><p>等待查找</p></div>
+              <canvas id="tr-lines" aria-hidden="true"></canvas>
+              <div id="tr-pins" class="tr-pins" aria-label="机位"></div>
+            </div>
+            <p id="tr-point-help" class="help" role="status" hidden></p>
+            <div class="tr-query-preview" id="tr-query-preview" hidden>
+              <img id="tr-query-image" alt="查询图">
+              <span class="help" style="margin:0">本次查找的照片</span>
+            </div>
+            <div id="tr-stale" hidden class="two-actions" style="margin:8px 0">
+              <span class="help" role="status" style="margin:0">历史快照</span>
+              <button id="tr-again" type="button" class="text-button">重新查找</button>
+            </div>
+            <p id="tr-result-summary" class="muted" role="status"></p>
+            <div id="tr-result" class="tr-results"></div>
+          </div>
+        </div>
+
+        <details id="tr-recovery" class="options" hidden>
+          <summary>建库修复</summary>
+          <div class="tr-downloads">
+            <button type="button" class="button quiet" data-action="retry">重试失败</button>
+            <button type="button" class="button quiet" data-action="drain">处理积压</button>
+            <button type="button" class="button quiet" data-action="reindex">补算特征</button>
+          </div>
+          <div class="help" role="status" id="tr-task"></div>
         </details>
-        <span id="retention-message" class="help" role="status"></span>
-      </form>
-    </section>
 
-    <section id="page-gallery" data-page="gallery" aria-labelledby="gallery-title" hidden>
-      <div class="page-heading"><div><h1 id="gallery-title">行人图库</h1></div><button class="button primary" id="gallery-upload" hidden><svg class="icon" aria-hidden="true"><use href="#i-upload"/></svg>添加本地行人图</button><input id="gallery-file" type="file" accept="image/png,image/jpeg,image/bmp,image/webp" hidden></div>
-      <section id="camera-overview" class="camera-gallery-overview" aria-labelledby="camera-gallery-title">
-        <h2 class="visually-hidden" id="camera-gallery-title">入库统计</h2>
-        <dl class="camera-gallery-stats">
-          <div class="camera-total"><dt>累计入库</dt><dd id="camera-tracklets">—</dd></div>
-          <div><dt>已建库录像段</dt><dd id="camera-recordings">—</dd></div>
-          <div><dt>最近拍摄</dt><dd id="camera-latest">—</dd></div>
-        </dl>
-        <div class="camera-overview-foot"><button class="text-button" type="button" id="gallery-refresh">刷新</button><span id="camera-gallery-queue" class="help" role="status" hidden></span><a class="text-button" href="#trajectory">按时间检索录像</a></div>
-      </section>
-      <div class="filter-bar">
-        <label>图像来源<select id="gallery-source"><option value="camera">摄像头录像图库</option><option value="local">本地手动图库</option><option value="regdb">RegDB 公开测试图库</option></select></label>
-        <label id="still-gallery-mode">图像模态<select id="gallery-modality"><option value="thermal">红外</option><option value="visible">可见光</option></select></label>
-        <label id="camera-gallery-mode" hidden>图像模态<select id="camera-gallery-modality"><option value="all">全部模态</option><option value="visible">可见光</option><option value="thermal">红外</option></select></label>
-        <label class="filter-search" id="gallery-name-search">搜索名称<input type="search" id="gallery-filter" placeholder="输入图像名称"></label>
-        <span class="muted" id="gallery-summary">读取图库…</span>
-      </div>
-      <div id="camera-feed-head" class="camera-feed-head">
-        <div><h2>最近入库</h2></div>
-        <div class="camera-feed-actions"><span id="camera-gallery-status" class="help" role="status">正在读取…</span><button type="button" class="text-button" id="camera-feed-latest" hidden>回到最新</button></div>
-      </div>
-      <div id="gallery-grid" class="gallery-grid" aria-live="off"></div>
-      <div class="pagination"><button class="button quiet" id="gallery-prev" disabled>上一页</button><span id="gallery-pagination" class="num">读取中</span><button class="button quiet" id="gallery-next" disabled>下一页</button></div>
-    </section>
-
-    <section id="page-trajectory" data-page="trajectory" aria-labelledby="trajectory-title" hidden>
-      <div class="page-heading"><div><h1 id="trajectory-title">轨迹追溯</h1></div><a class="button quiet" href="?gsource=camera#gallery" data-browse="camera">查看图库</a></div>
-      <div class="section-line">
-        <p class="help"><span id="tr-overview" role="status">正在读取录像…</span><span id="tr-queue" role="status"></span></p>
-        <button type="button" class="text-button" id="tr-refresh">刷新</button>
-      </div>
-      <section class="record-window" aria-label="录像时间轴">
-        <div class="record-toolbar">
-          <strong id="tr-range" role="status">录像时段</strong>
-          <button class="text-button" type="button" id="tr-latest" hidden>最近可查时段</button>
-        </div>
-        <div id="tr-bars"></div>
-        <div class="help" id="tr-interval" role="status"></div>
-      </section>
-      <div id="tr-capture-errors"></div>
-      <p id="tr-banner" role="status"></p>
-      <div class="tr-workspace">
-        <form class="tr-card tr-controls" id="tr-search">
-          <h2>查询条件</h2>
-          <label for="tr-photo">行人全身图</label><input id="tr-photo" name="file" type="file" accept="image/*" required>
-          <div id="tr-inherited" class="tr-query-preview" hidden><img id="tr-inherited-img" alt="从首页带入的查询图"><button type="button" class="text-button" id="tr-replace">更换图片</button></div>
-          <label for="tr-window">查询时段</label><select id="tr-window"><option value="recent">最近 10 分钟</option><option value="custom">自定义时段</option></select>
-          <div id="tr-dates" hidden>
-            <label for="tr-start">开始时间</label><input id="tr-start" type="datetime-local" step="1" required disabled>
-            <label for="tr-end">结束时间</label><input id="tr-end" type="datetime-local" step="1" required disabled>
+        <details class="tr-card tr-setup" id="tr-setup">
+          <summary>平面图、机位与离线导入</summary>
+          <div class="tr-setup-grid">
+            <form id="tr-plan-form">
+              <h3>场地平面图</h3>
+              <label for="tr-plan-file">底图文件</label><input id="tr-plan-file" name="file" type="file" accept="image/*" required>
+              <button class="button quiet" type="submit" style="margin-top:10px">上传底图</button>
+            </form>
+            <form id="tr-camera-form">
+              <h3>登记机位</h3>
+              <label for="tr-camera-id">机位编号</label><input id="tr-camera-id" name="id" placeholder="CAM-A" pattern="[A-Za-z0-9_\-]{1,32}" required>
+              <label for="tr-camera-name">名称</label><input id="tr-camera-name" name="name" placeholder="大门" maxlength="40" required>
+              <label for="tr-camera-mode">类型</label><select id="tr-camera-mode" name="modality"><option value="visible">彩色</option><option value="thermal">红外</option></select>
+              <div class="tr-pair"><label>横坐标 %<input id="tr-x" type="number" min="0" max="100" step="0.01" required></label><label>纵坐标 %<input id="tr-y" type="number" min="0" max="100" step="0.01" required></label></div>
+              <button class="button quiet" type="submit" style="margin-top:10px">保存机位</button>
+            </form>
+            <form id="tr-link-form">
+              <h3>机位通行</h3>
+              <label for="tr-from">起点</label><select id="tr-from" name="source" required></select>
+              <label for="tr-to">终点</label><select id="tr-to" name="target" required></select>
+              <div class="tr-pair"><label>最短秒<input name="min_seconds" type="number" min="0" max="3600" value="0" required></label><label>最长秒<input name="max_seconds" type="number" min="1" max="3600" value="120" required></label></div>
+              <label class="tr-checkbox"><input name="bidirectional" type="checkbox" checked>双向</label>
+              <button class="button quiet" type="submit">保存关系</button>
+              <ul id="tr-links" class="tr-index-list"></ul>
+            </form>
+            <form id="tr-bundle-form">
+              <h3>导入录像包</h3>
+              <div class="tr-downloads">
+                <a class="text-button" id="tr-download-model" hidden>下载 ONNX</a>
+                <a class="text-button" id="tr-download-config" hidden>模型配置</a>
+              </div>
+              <label for="tr-bundle-file">ZIP 索引包</label><input id="tr-bundle-file" name="file" type="file" accept=".zip" required>
+              <button class="button quiet" type="submit" style="margin-top:10px">导入</button>
+              <p id="tr-recording-total" class="help"></p>
+              <ul id="tr-bundles" class="tr-index-list"></ul>
+              <div id="tr-recording-pages"></div>
+            </form>
           </div>
-          <details class="options" id="tr-advanced"><summary>高级设置</summary>
-          <label for="tr-modality">查询图模态</label><select id="tr-modality" name="modality"><option value="visible">可见光</option><option value="thermal">热红外</option></select>
-          <label for="tr-model">检索模型</label><select id="tr-model" name="model" required></select>
-          <details class="options device-options"><summary>推理设备 <span id="tr-runtime"></span></summary>
-            <label for="tr-device">人物比对推理设备</label><select id="tr-device" name="device"><option value="auto">自动（兼容时优先 GPU）</option><option value="cpu">CPU</option><option value="gpu">GPU</option></select>
-          <p class="help" id="tr-device-info" role="status">等待模型就绪…</p>
-          <button class="text-button" id="tr-device-save" type="button" disabled title="下次启动本工作区的建库任务会采用此偏好，命令行可单独指定">设为工作区默认</button>
-          </details>
-            <label for="tr-scope">搜索范围</label><select id="tr-scope" name="scope"><option value="all">两种模态</option><option value="cross">仅另一种模态</option></select>
-            <label for="tr-threshold">最低相似度</label><input id="tr-threshold" name="threshold" type="number" value="0.55" min="0" max="1" step="0.01" required>
-          </details>
-          <button class="button primary wide" type="submit">查找出现记录</button>
-          <details class="options" id="past-search"><summary>最近查询</summary><label class="visually-hidden" for="tr-history">最近查询</label><select id="tr-history"><option value="">选择历史任务</option></select></details>
+        </details>
+      </section>
+
+      <!-- 高级工具 2：查找记录 -->
+      <section id="page-records" data-page="records" aria-labelledby="records-title" hidden>
+        <div class="page-heading">
+          <div class="page-title-group">
+            <a class="text-button" href="#search">← 返回找人</a>
+            <h1 id="records-title">查找记录</h1>
+          </div>
+          <div class="two-actions" hidden id="still-export">
+            <a class="button quiet" href="/api/export/json" download>导出 JSON</a>
+            <a class="button primary" href="/api/export/csv" download>导出 CSV</a>
+          </div>
+        </div>
+        <div class="section-line record-summary">
+          <div class="seg-group" id="record-source-pills" role="group" aria-label="记录来源"></div>
+          <select id="record-source" hidden>
+            <option value="camera">监控查找</option>
+            <option value="still">图库查找</option>
+          </select>
+          <span id="record-count" class="muted"></span>
+        </div>
+        <div id="records-content" aria-live="polite"></div>
+        <p class="help section-note" id="record-policy" hidden></p>
+      </section>
+
+      <!-- 高级工具 3：模型分析 -->
+      <section id="page-diagnostics" data-page="diagnostics" aria-labelledby="diagnostics-title" hidden>
+        <div class="page-heading">
+          <div class="page-title-group">
+            <a class="text-button" href="#search">← 返回找人</a>
+            <h1 id="diagnostics-title">模型分析</h1>
+          </div>
+          <div class="two-actions">
+            <select id="analysis-model" aria-label="选择模型" style="width:auto;min-width:180px"></select>
+            <button type="button" class="button quiet" id="refresh-diagnostics">刷新</button>
+          </div>
+        </div>
+        <div id="diagnostics-content" aria-live="polite"></div>
+      </section>
+
+      <!-- 团队模式：训练数据 -->
+      <section id="page-training" data-page="training" aria-labelledby="training-title" hidden>
+        <div class="page-heading">
+          <div class="page-title-group">
+            <a class="text-button" href="#search">← 返回找人</a>
+            <h1 id="training-title">训练数据</h1>
+          </div>
+        </div>
+        <form class="training-upload" id="training-upload">
+          <div><label for="training-file">选择文件</label><input id="training-file" type="file" name="file" required></div>
+          <button class="button primary" type="submit">上传</button>
         </form>
-        <div class="tr-card tr-map-card">
-          <div class="section-line"><h2 id="tr-panel-heading">出现记录</h2><span id="tr-map-legend" class="muted" hidden>虚线表示镜头间推测路段</span></div>
-          <div class="tr-map" id="tr-map">
-            <img id="tr-plan" alt="场地平面图" hidden>
-            <div id="tr-map-empty" class="tr-map-empty"><p>等待查询</p></div>
-            <canvas id="tr-lines" aria-hidden="true"></canvas>
-            <div id="tr-pins" class="tr-pins" aria-label="机位标记"></div>
-          </div>
-          <p id="tr-point-help" class="help" role="status" hidden></p>
-          <div class="tr-query-preview" id="tr-query-preview" hidden><p class="help">本次查询图</p><img id="tr-query-image" alt="此次结果对应的查询图"></div>
-          <div id="tr-stale" hidden><span role="status">以下为查询快照，未随图库更新。</span>
-            <button id="tr-again" type="button" class="text-button">用原图重新查询</button></div>
-          <p id="tr-result-summary" class="muted" role="status"></p>
-          <div id="tr-result" class="tr-results"></div>
+        <p class="help" id="training-feedback" role="status"></p>
+        <div class="training-list" id="training-files" aria-live="polite"></div>
+      </section>
+
+      <footer>
+        <span>玄瞳 MetaEye</span>
+        <span id="workbench-footer"><a href="/api/docs" target="_blank" rel="noopener">API</a></span>
+      </footer>
+    </main>
+
+    <aside id="team-panel" class="team-panel" aria-labelledby="team-title" tabindex="-1" hidden>
+      <header class="team-panel-heading"><h2 id="team-title">团队留言</h2><span class="team-connection" id="team-connection">连接中</span></header>
+      <ul class="team-members" id="team-members" aria-label="成员"></ul>
+      <div class="team-history">
+        <button class="text-button" type="button" id="team-earlier" hidden>更早留言</button>
+        <div class="team-messages" id="team-messages" role="log">
+          <p class="muted" id="team-empty">读取中…</p>
         </div>
       </div>
-      <details id="tr-recovery" class="options" hidden>
-        <summary>本机建库维护</summary>
-        <div class="tr-downloads">
-          <button type="button" class="text-button" data-action="retry">重试失败段并处理积压</button>
-          <button type="button" class="text-button" data-action="drain">处理积压</button>
-          <button type="button" class="text-button" data-action="reindex">补算当前模型缺失特征</button>
-        </div>
-        <div class="help" role="status" id="tr-task"></div>
-      </details>
-      <details class="tr-card tr-setup" id="tr-setup">
-        <summary>地图、摄像头与录像索引</summary>
-        <div class="tr-setup-grid">
-          <form id="tr-plan-form">
-            <h3>场地平面图</h3>
-            <label for="tr-plan-file">选择底图</label><input id="tr-plan-file" name="file" type="file" accept="image/*" required>
-            <button class="button quiet" type="submit">上传底图</button>
-          </form>
-          <form id="tr-camera-form">
-            <h3>登记机位</h3>
-            <label for="tr-camera-id">摄像头编号</label><input id="tr-camera-id" name="id" placeholder="CAM-A" pattern="[A-Za-z0-9_\-]{1,32}" required>
-            <label for="tr-camera-name">点位名称</label><input id="tr-camera-name" name="name" placeholder="一楼入口" maxlength="40" required>
-            <label for="tr-camera-mode">成像模态</label><select id="tr-camera-mode" name="modality"><option value="visible">可见光</option><option value="thermal">热红外</option></select>
-            <div class="tr-pair"><label>横向位置 %<input id="tr-x" type="number" min="0" max="100" step="0.01" required></label><label>纵向位置 %<input id="tr-y" type="number" min="0" max="100" step="0.01" required></label></div>
-            <button class="button quiet" type="submit">保存机位</button>
-          </form>
-          <form id="tr-link-form">
-            <h3>机位通行关系</h3>
-            <label for="tr-from">起点机位</label><select id="tr-from" name="source" required></select>
-            <label for="tr-to">终点机位</label><select id="tr-to" name="target" required></select>
-            <div class="tr-pair"><label>最短秒数<input name="min_seconds" type="number" min="0" max="3600" value="0" required></label><label>最长秒数<input name="max_seconds" type="number" min="1" max="3600" value="120" required></label></div>
-            <label class="tr-checkbox"><input name="bidirectional" type="checkbox" checked>双向通行</label>
-            <button class="button quiet" type="submit">保存关系</button>
-            <ul id="tr-links" class="tr-index-list"></ul>
-          </form>
-          <form id="tr-bundle-form">
-            <h3>导入录像索引</h3>
-            <p class="help">导入离线生成的 ZIP 索引包。</p>
-            <div class="tr-downloads"><a class="text-button" id="tr-download-model" hidden>ONNX</a><a class="text-button" id="tr-download-config" hidden>模型 JSON</a><a class="text-button" href="https://github.com/markjenny-guitou/MetaEye-Baseline/blob/main/docs/轨迹追溯.md" target="_blank" rel="noopener">本地建库说明</a></div>
-            <label for="tr-bundle-file">选择索引包</label><input id="tr-bundle-file" name="file" type="file" accept=".zip" required>
-            <button class="button quiet" type="submit">导入索引</button>
-            <p id="tr-recording-total" class="help"></p>
-            <ul id="tr-bundles" class="tr-index-list"></ul>
-            <div id="tr-recording-pages"></div>
-          </form>
-        </div>
-      </details>
-    </section>
-
-    <section id="page-diagnostics" data-page="diagnostics" aria-labelledby="diagnostics-title" hidden>
-      <div class="page-heading"><div><h1 id="diagnostics-title">模型分析</h1></div><button class="button quiet" id="refresh-diagnostics">刷新日志</button></div>
-      <label for="analysis-model">选择模型</label><select id="analysis-model"></select>
-      <div id="diagnostics-content" aria-live="polite"><p class="muted">正在读取本地日志…</p></div>
-    </section>
-
-    <section id="page-records" data-page="records" aria-labelledby="records-title" hidden>
-      <div class="page-heading"><div><h1 id="records-title">检索记录</h1></div><div class="two-actions" hidden id="still-export"><a class="button quiet" href="/api/export/json" download>导出 JSON</a><a class="button primary" href="/api/export/csv" download><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>导出 CSV</a></div></div>
-      <div class="section-line record-summary"><label>记录来源<select id="record-source"><option value="camera">摄像头录像</option><option value="still">手动与公开图库</option></select></label><span id="record-count" class="muted">读取记录…</span></div>
-      <div id="records-content" aria-live="polite"></div>
-      <p class="help section-note" id="record-policy">CSV 按候选导出，JSON 包含模型版本和图库签名。</p>
-    </section>
-    <section id="page-training" data-page="training" aria-labelledby="training-title" hidden>
-      <div class="page-heading"><div><h1 id="training-title">我的训练数据</h1></div></div>
-      <form class="training-upload" id="training-upload">
-        <div><label for="training-file">选择训练文件</label><input id="training-file" type="file" name="file" required></div>
-        <button class="button primary" type="submit">上传文件</button>
+      <form class="team-compose" id="team-compose">
+        <textarea id="team-message" rows="2" maxlength="1500" placeholder="写点什么…" required></textarea>
+        <button class="button primary" type="submit">发送</button>
+        <p id="team-feedback" class="help" role="status"></p>
       </form>
-      <p class="help" id="training-feedback" role="status"></p>
-      <div class="training-list" id="training-files" aria-live="polite"></div>
-    </section>
-    <footer><span>玄瞳 MetaEye <span class="muted">多模态行人检索关键技术研究</span></span><span id="workbench-footer">工作台 <span class="num">0.4</span><a href="/api/docs" target="_blank" rel="noopener">接口文档</a></span></footer>
-  </main>
-  <aside id="team-panel" class="team-panel" aria-labelledby="team-title" tabindex="-1" hidden>
-    <header class="team-panel-heading"><h2 id="team-title">团队留言</h2><span class="team-connection" id="team-connection">正在连接</span></header>
-    <ul class="team-members" id="team-members" aria-label="团队成员"></ul>
-    <div class="team-history">
-      <button class="text-button" type="button" id="team-earlier" hidden>加载更早留言</button>
-      <div class="team-messages" id="team-messages" role="log" aria-label="团队留言记录">
-        <p class="muted" id="team-empty">正在加载留言…</p>
-      </div>
-    </div>
-    <form class="team-compose" id="team-compose">
-      <label for="team-message">给团队留言</label>
-      <textarea id="team-message" rows="2" maxlength="1500" required></textarea>
-      <button class="button primary" type="submit">发送</button>
-      <p id="team-feedback" class="help" role="status"></p>
-    </form>
-  </aside>
+    </aside>
   </div>
+
+  <!-- 个人资料与改密（团队模式） -->
   <dialog id="profile-dialog" class="profile-dialog" aria-labelledby="profile-title">
     <form id="profile-form">
       <div class="section-line"><h2 id="profile-title">个人资料</h2><button type="button" class="text-button" id="close-profile">关闭</button></div>
       <div class="profile-preview" id="profile-preview"></div>
-      <label for="profile-account">登录账号</label><input id="profile-account" readonly>
-      <label for="profile-name">显示名称</label><input id="profile-name" name="name" required maxlength="24">
-      <label for="profile-avatar">更换头像</label><input id="profile-avatar" name="avatar" type="file" accept="image/*">
+      <label for="profile-account">账号</label><input id="profile-account" readonly>
+      <label for="profile-name">昵称</label><input id="profile-name" name="name" required maxlength="24">
+      <label for="profile-avatar">头像</label><input id="profile-avatar" name="avatar" type="file" accept="image/*">
       <p class="help" id="profile-feedback" role="status"></p>
-      <div class="profile-actions"><button type="button" class="button quiet" id="edit-password">修改密码</button><button class="button primary" type="submit">保存资料</button></div>
+      <div class="profile-actions"><button type="button" class="button quiet" id="edit-password">改密码</button><button type="submit" class="button primary">保存</button></div>
     </form>
   </dialog>
+
   <dialog id="password-dialog" class="profile-dialog" aria-labelledby="password-title">
     <form id="password-form">
-      <div class="section-line"><h2 id="password-title">修改密码</h2><button type="button" class="text-button" id="close-password">关闭</button></div>
-      <label for="current-password">当前密码</label><input id="current-password" type="password" autocomplete="current-password" required maxlength="128">
-      <label for="new-password">新密码</label><input id="new-password" type="password" autocomplete="new-password" required minlength="8" maxlength="128" aria-describedby="password-help">
-      <p class="help" id="password-help">至少 8 个字符，并与账号不同。</p>
-      <label for="confirm-password">确认新密码</label><input id="confirm-password" type="password" autocomplete="new-password" required minlength="8" maxlength="128">
+      <div class="section-line"><h2 id="password-title">改密码</h2><button type="button" class="text-button" id="close-password">关闭</button></div>
+      <label for="current-password">旧密码</label><input id="current-password" type="password" autocomplete="current-password" required maxlength="128">
+      <label for="new-password">新密码</label><input id="new-password" type="password" autocomplete="new-password" required minlength="8" maxlength="128">
+      <label for="confirm-password">再输一遍</label><input id="confirm-password" type="password" autocomplete="new-password" required minlength="8" maxlength="128">
       <p class="help" id="password-feedback" role="status"></p>
-      <div class="profile-actions"><button type="submit" class="button primary" id="save-password">保存新密码</button></div>
+      <div class="profile-actions"><button type="submit" class="button primary" id="save-password">保存</button></div>
     </form>
   </dialog>
-  <dialog id="image-dialog" aria-labelledby="dialog-title"><div class="dialog-head"><h2 id="dialog-title">图像详情</h2><button class="icon-button" id="close-dialog" aria-label="关闭详情">×</button></div><div class="dialog-image"><img id="detail-image" src="/static/mark.svg" alt="选中行人图像"></div><div id="detail-meta" class="detail-meta"></div><div id="detail-actions" class="dialog-actions"></div></dialog>
+
+  <!-- 通用照片详情弹窗 -->
+  <dialog id="image-dialog" aria-labelledby="dialog-title">
+    <div class="dialog-head"><h2 id="dialog-title">照片</h2><button type="button" class="icon-button" id="close-dialog" aria-label="关闭">×</button></div>
+    <div class="dialog-image"><img id="detail-image" src="/static/mark.svg" alt="照片"></div>
+    <div id="detail-meta" class="detail-meta"></div>
+    <div id="detail-actions" class="dialog-actions"></div>
+  </dialog>
+
+  <!-- 首页极简核对弹窗（左：要找的人，右：拍到的画面） -->
+  <dialog id="quick-dialog" aria-labelledby="quick-title">
+    <div class="dialog-head">
+      <h2 id="quick-title">核对</h2>
+      <button type="button" class="icon-button" id="close-quick" aria-label="关闭">×</button>
+    </div>
+    <div class="quick-compare">
+      <div class="quick-box">
+        <div class="quick-box-label">要找的人</div>
+        <div class="quick-media"><img id="quick-query-img" alt="要找的人"></div>
+      </div>
+      <div class="quick-box">
+        <div class="quick-box-label" id="quick-scene-label">监控画面</div>
+        <div class="quick-media" id="quick-scene-media"></div>
+      </div>
+    </div>
+    <div class="quick-bar">
+      <div class="two-actions" id="quick-media-tabs"></div>
+      <div class="two-actions" id="quick-votes"></div>
+    </div>
+    <div class="quick-bar">
+      <span class="help" id="quick-meta" style="margin:0"></span>
+      <button type="button" class="text-button" id="quick-open-trace">查看轨迹与地图 →</button>
+    </div>
+  </dialog>
+
   <div id="toast" role="status" hidden></div>
+
   <svg class="svg-definitions" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs>
     <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></symbol>
     <symbol id="i-camera" viewBox="0 0 24 24"><path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="4"/></symbol>

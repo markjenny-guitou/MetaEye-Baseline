@@ -621,6 +621,15 @@ def index():
     return FileResponse(STATIC / "index.html")
 
 
+@app.get("/demo", include_in_schema=False)
+def demo_workbench():
+    from .demo.bundle import build
+    research = ROOT / "runs" / "epfl-demo" / "results.json"
+    use_epfl = TEAM is None and not PUBLIC_HOST and research.is_file()
+    return Response(build(research if use_epfl else None), media_type="text/html",
+                    headers={"Cache-Control": "no-cache"})
+
+
 @app.get("/login")
 def login_page():
     if TEAM is None:
